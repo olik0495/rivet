@@ -136,6 +136,24 @@ async fn replayed_stale_and_altered_requests_are_rejected() {
     assert!(http.starts_with("HTTP/1.1 401"), "{http}");
 }
 
+/// A body without a declared length must not be read without end.
+#[tokio::test]
+async fn oversized_requests_are_refused() {
+    use std::io::{Read, Write};
+    let origin = std::env::var("RIVET_TEST_API").unwrap();
+    let declared = reqwest_like(&origin, "/v1/signup", &[], &"x".repeat(9000));
+    assert!(declared.starts_with("HTTP/1.1 413"), "{declared}");
+    let host = origin.trim_start_matches("http://");
+    let mut stream = std::net::TcpStream::connect(host).unwrap();
+    let chunk = format!("{:x}\r\n{}\r\n", 4000, "x".repeat(4000));
+    let head =
+        format!("POST /v1/signup HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n");
+    stream.write_all(format!("{head}{chunk}{chunk}{chunk}0\r\n\r\n").as_bytes()).unwrap();
+    let mut out = String::new();
+    stream.read_to_string(&mut out).unwrap();
+    assert!(out.starts_with("HTTP/1.1 413"), "{out}");
+}
+
 /// A bare HTTP request, for sending what the real client refuses to send.
 fn reqwest_like(origin: &str, path: &str, headers: &[(&str, &str)], body: &str) -> String {
     use std::io::{Read, Write};
@@ -165,6 +183,10 @@ async fn signup_rules() {
     for bad in ["ab", "admin", "has space", "ąę_x"] {
         assert_eq!(signup(new(), bad.into()).await.unwrap_err().code, "invalid");
     }
+    // Names and posts nobody can see.
+    let blank = json!({ "display_name": "\u{3164}\u{200B}", "bio": "" });
+    assert_eq!(ada.fails("PUT", "/v1/me", Some(blank)).await, "invalid");
+    assert_eq!(ada.fails("POST", "/v1/posts", Some(json!({ "body": "\u{200D}\u{2800}" }))).await, "invalid");
     let me: Me = ada.send("PUT", "/v1/me", json!({ "display_name": "  Ada  ", "bio": "<b>hi</b>" })).await;
     assert_eq!((me.display_name.as_str(), me.bio.as_str()), ("Ada", "<b>hi</b>"));
 }
@@ -404,6 +426,8 @@ async fn moderation() {
     let second = bob.post("still here").await;
     act(about_user.id, "suspend_user").await;
     assert_eq!(bob.fails("POST", "/v1/posts", Some(json!({ "body": "let me in" }))).await, "suspended");
+    let hidden: Profile = ada.get(&format!("/v1/users/{}", bob.handle)).await;
+    assert_eq!((hidden.display_name.as_str(), hidden.bio.as_str()), ("Suspended account", ""));
     assert!(ada.view(second).await.is_none());
     let _: Done = moderator.act("DELETE", &format!("/v1/admin/users/{}/suspended", bob.handle)).await;
     assert!(ada.view(second).await.is_some());

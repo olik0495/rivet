@@ -1,5 +1,6 @@
 -- Demo content for local development only. Log in as Ada or Bruno from the
--- debug build's login screen.
+-- debug build's login screen. NEVER run this on a live database: everyone knows
+-- the keys of these accounts, and one of them is a moderator.
 UPDATE limits SET value = 1000 WHERE name = 'signups_ip_day';
 UPDATE limits SET value = 5 WHERE name = 'popular_ttl';
 

@@ -17,18 +17,32 @@ export function time(seconds: number): HTMLElement {
   return h("time", { datetime: new Date(seconds * 1000).toISOString(), title: fullTime(seconds) }, text);
 }
 
+/** What a link shows: always the real site, written so that look-alike letters
+ *  stand out. Empty when the link hides its site behind a login name. */
+function linkText(link: string): string {
+  const url = URL.canParse(link) ? new URL(link) : null;
+  if (!url || url.username || url.password) return "";
+  const rest = link.replace(/^https:\/\/[^/?#]*/, "");
+  return `${url.host}${rest === "/" ? "" : rest}`.replace(/^(.{40}).+$/, "$1…");
+}
+
 /** Text with working links and mentions, built only from safe nodes. */
 export function rich(text: string): Child[] {
   const out: Child[] = [];
   let last = 0;
   for (const match of text.matchAll(/https:\/\/[^\s<>"]+|(?<![\w@/])@[a-zA-Z][\w]{2,19}\b/g)) {
     let token = match[0];
-    if (token.startsWith("https")) token = token.replace(/[.,;:!?)\]}'"]+$/, "");
+    let shown = "";
+    if (token.startsWith("https")) {
+      token = token.replace(/[.,;:!?)\]}'"]+$/, "");
+      shown = linkText(token);
+      if (!shown) continue; // stays ordinary text
+    }
     out.push(text.slice(last, match.index));
     if (token.startsWith("@")) out.push(h("a", { href: `#/u/${token.slice(1).toLowerCase()}` }, token));
     else
       out.push(h("a", { href: token, rel: "noreferrer", onclick: (e: Event) => { e.preventDefault(); external(token); } },
-        token.replace("https://", "").replace(/^(.{40}).+$/, "$1…")));
+        shown));
     last = match.index + token.length;
   }
   out.push(text.slice(last));

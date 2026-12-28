@@ -233,6 +233,50 @@ try {
   await b.text(`@${uma}`);
   step("the backup logs in on another device, a wrong passphrase doesn't");
 
+  await a.go("/home");
+  // A link must show where it really goes.
+  await a.click(".new");
+  await a.fill("dialog textarea", `Links ${suffix}: https://bank.example@evil.example/x https://\u0430pple.example/y`);
+  await a.click("dialog button[type=submit]", "Post");
+  await a.text(`Links ${suffix}`);
+  check(await a.eval("const l = [...document.querySelector('.post .body').querySelectorAll('a')]; return l.length === 1 && l[0].textContent.startsWith('xn--')"), "links can't pretend to lead somewhere else");
+
+  // Only Rivet itself may fill the window.
+  await a.eval("setTimeout(() => { location.href = 'https://example.org/'; }, 0)");
+  await new Promise((r) => setTimeout(r, 1500));
+  check(await a.eval("return document.title.endsWith('Rivet') && !!document.querySelector('.shell')"), "other websites can't replace the app");
+
+  await a.go("/settings");
+  await a.text("Log out");
+  await a.eval("document.activeElement?.blur()");
+  await a.key("/", "Slash", 191);
+  await a.until("location.hash.startsWith('#/explore') && document.activeElement?.closest('.search')", "the search box after pressing /");
+  step("the / key opens search");
+
+  // Uma reports Theo's reply, and a moderator deals with it.
+  await a.go(`/u/${theo}/replies`);
+  await a.click(".act-more");
+  await a.click(".menu button", "Report");
+  await a.fill("dialog textarea", `Please check ${suffix}`);
+  await a.click("dialog button[type=submit]", "Send report");
+  await a.text("Report sent.");
+  await b.go("/settings");
+  await b.click(".setting .button", "Log out");
+  await b.click("dialog .danger", "Log out");
+  await b.click(".demo button", "Moderator");
+  await b.text("@mod_demo");
+  await b.go("/moderation");
+  await b.text(`Please check ${suffix}`);
+  await shot(b, "17-moderation");
+  await b.click(".report .button", "Remove post");
+  await b.text("Post removed.");
+  await b.text("All clear");
+  await b.go(`/u/${theo}`);
+  await b.click(".profile .round", "More");
+  await b.click(".menu button", "Suspend account");
+  await b.text("Account suspended");
+  check(await b.eval("return document.querySelector('.profile h2').textContent === 'Suspended account'"), "a moderator sees the report, removes the post and suspends the account");
+
   for (const extra of (process.env.RIVET_EXTRA_STEPS ?? "").split(",").filter(Boolean)) await (await import(extra)).default({ a, b, api, step, check, shot, uma, theo, suffix });
 
   if (shots) {

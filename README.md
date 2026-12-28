@@ -106,6 +106,7 @@ Rivet also needs a system keyring, such as GNOME Keyring or KWallet. It won't st
 - **Free plan limits:** 100,000 requests, 5 million database rows read and 100,000 rows written per day. When one runs out, the app shows saved posts and a message until midnight UTC.
 - Most requests take 1 to 7 ms of processing time. The first ones after a quiet period took 11 to 35 ms, above the 10 ms the free plan promises. Cloudflare allowed them when measured in December 2026.
 - **Clips are links** to MP4 or WebM files on other sites. Those sites see viewers' IP addresses, and a clip stops working if its file goes away.
+- **Overload:** there are limits per address and per account, but a determined person with many of either can still use up the day's free quota. Nothing leaks then; the app is just read-only until midnight UTC.
 - Signed reads expire after about a minute, but only logins and changes use a stored single-use code. Storing one for every read would use up the daily write limit.
 - The Windows installer has no paid certificate, so SmartScreen warns about it.
 - Android updates are installed by hand. Google is extending [developer verification](https://developer.android.com/developer-verification) to apps shared outside Play, so check its rules before each Android release.

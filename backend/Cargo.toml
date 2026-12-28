@@ -9,6 +9,7 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+futures-util = { version = "0.3", default-features = false }
 rivet-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true

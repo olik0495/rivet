@@ -7,22 +7,15 @@ use crate::{
 };
 use rivet_types::{
     api::{DeleteAccount, EditProfile, Me, PAGE_SIZE, Page, Profile, Signup, Toggled, UserSummary},
-    signing, validate,
+    validate,
 };
 use serde::Deserialize;
-use std::net::IpAddr;
 use worker::Env;
 
-fn handle_hash(handle: &str) -> String {
-    signing::sha256_b64(format!("rivet-handle\n{handle}").as_bytes())
-}
-
-/// IPv6 users usually control a whole /64, so count that as one address.
-fn network(ip: &str) -> String {
-    match ip.parse::<IpAddr>() {
-        Ok(IpAddr::V6(v6)) => v6.segments()[..4].iter().map(|s| format!("{s:x}:")).collect(),
-        _ => ip.to_owned(),
-    }
+/// Keyed with the server's secret. A plain hash of something as short as a
+/// handle could be undone by trying them all.
+fn handle_hash(env: &Env, handle: &str) -> Res<String> {
+    auth::fingerprint(env, "retired-handle", handle)
 }
 
 pub async fn signup(env: &Env, db: &Db, incoming: &Incoming, signed: &Signed) -> Res<Me> {
@@ -30,7 +23,7 @@ pub async fn signup(env: &Env, db: &Db, incoming: &Incoming, signed: &Signed) ->
     let handle = validate::handle(&new.handle)?;
     let name = validate::display_name(&new.display_name)?;
     let day = now() / 86_400;
-    let ip = auth::fingerprint(env, "signup-ip", &format!("{day}\n{}", network(&incoming.ip)))?;
+    let ip = auth::fingerprint(env, "signup-ip", &format!("{day}\n{}", incoming.network))?;
     let count = "INSERT INTO signup_log (day, ip_hash, n) VALUES (?1, ?2, 1) \
                  ON CONFLICT (day, ip_hash) DO UPDATE SET n = n + 1";
     let results = db
@@ -41,7 +34,7 @@ pub async fn signup(env: &Env, db: &Db, incoming: &Incoming, signed: &Signed) ->
             db.stmt(
                 "INSERT INTO users (handle, display_name, public_key, created_at) SELECT ?1, ?2, ?3, ?4 \
                  WHERE NOT EXISTS (SELECT 1 FROM retired_handles WHERE handle_hash = ?5) RETURNING id",
-                &[V::S(&handle), V::S(&name), V::S(&signed.public_key), V::I(now()), V::S(&handle_hash(&handle))],
+                &[V::S(&handle), V::S(&name), V::S(&signed.public_key), V::I(now()), V::S(&handle_hash(env, &handle)?)],
             )?,
         ])
         .await?;
@@ -123,8 +116,9 @@ pub async fn profile(db: &Db, me: &Viewer, handle: &str) -> Res<(i64, Profile)> 
     Ok((
         row.id,
         Profile {
+            // A suspended name may be the reason for the suspension.
+            display_name: if suspended { "Suspended account".into() } else { row.display_name },
             handle: row.handle,
-            display_name: row.display_name,
             bio: if show { row.bio } else { String::new() },
             created_at: row.created_at,
             followers: row.follower_count,
@@ -258,7 +252,7 @@ pub async fn search(db: &Db, me: &Viewer, input: &str) -> Res<Page<UserSummary>>
 
 /// Erases the account's content and personal details. The handle stays
 /// reserved as a one-way hash, so nobody can pose as the old owner.
-pub async fn delete(db: &Db, me: &Viewer, confirm: DeleteAccount) -> Res<()> {
+pub async fn delete(env: &Env, db: &Db, me: &Viewer, confirm: DeleteAccount) -> Res<()> {
     if confirm.confirm_handle.trim().trim_start_matches('@').to_ascii_lowercase() != me.handle {
         return Err(ApiError::invalid("Type your own handle to confirm."));
     }
@@ -277,7 +271,7 @@ pub async fn delete(db: &Db, me: &Viewer, confirm: DeleteAccount) -> Res<()> {
             db.stmt("UPDATE reports SET detail = '' WHERE reporter_id = ?1", &id())?,
             db.stmt(
                 "INSERT OR IGNORE INTO retired_handles (handle_hash) VALUES (?1)",
-                &[V::S(&handle_hash(&me.handle))],
+                &[V::S(&handle_hash(env, &me.handle)?)],
             )?,
             db.stmt(
                 "UPDATE users SET status = 2, is_admin = 0, handle = '~' || id, display_name = 'Deleted account', \

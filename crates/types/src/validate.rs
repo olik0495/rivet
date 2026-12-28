@@ -46,7 +46,15 @@ pub fn handle(input: &str) -> Result<String, &'static str> {
 
 /// Characters that can disguise text: invisible controls and direction overrides.
 fn is_deceptive(c: char) -> bool {
-    (c.is_control() && c != '\n') || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+    (c.is_control() && c != '\n')
+        || matches!(c, '\u{61C}' | '\u{200B}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// Characters that are allowed inside text but show nothing on their own.
+fn is_blank(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(c, '\u{AD}' | '\u{34F}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}'
+            | '\u{200C}'..='\u{200F}' | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FFA0}' | '\u{E0000}'..='\u{E0FFF}')
 }
 
 fn text(input: &str, max: usize, too_long: &'static str) -> Result<String, &'static str> {
@@ -55,6 +63,9 @@ fn text(input: &str, max: usize, too_long: &'static str) -> Result<String, &'sta
         return Err(too_long);
     }
     let cleaned: String = input.replace("\r\n", "\n").chars().filter(|c| !is_deceptive(*c)).collect();
+    if cleaned.chars().all(is_blank) {
+        return Ok(String::new());
+    }
     let mut out = cleaned.trim().to_owned();
     while out.contains("\n\n\n") {
         out = out.replace("\n\n\n", "\n\n");
@@ -106,6 +117,11 @@ mod tests {
     fn text_is_cleaned() {
         assert_eq!(post_body("  a\r\n\n\n\n\nb\u{202E}\u{0} ").as_deref(), Ok("a\n\nb"));
         assert!(display_name(" \n ").is_err());
+        for invisible in ["\u{200B}", "\u{3164}", "\u{2800}\u{200D}", "\u{E0041}"] {
+            assert!(display_name(invisible).is_err(), "a name must be visible");
+            assert_eq!(post_body(invisible).as_deref(), Ok(""));
+        }
+        assert_eq!(display_name("Ada 👩\u{200D}💻").as_deref(), Ok("Ada 👩\u{200D}💻"));
         assert_eq!(display_name("A\nB").as_deref(), Ok("A B"));
     }
 }

@@ -218,7 +218,12 @@ async fn delete_account(app: AppHandle, confirm_handle: String) -> Res<()> {
 async fn read(state: tauri::State<'_, State>, request: Read) -> Res<Loaded> {
     let key = state.key().await?;
     let path = request.path();
-    match state.api.get::<Value>(&key, &path).await {
+    let answer = state.api.get::<Value>(&key, &path).await;
+    // After logging out, a slow answer must not end up in the next account's saved pages.
+    if state.key().await?.public_key() != key.public_key() {
+        return Err(ClientError::new("logged_out", "Please log in."));
+    }
+    match answer {
         Ok(data) => Ok(fresh(&state, request.is_cacheable().then_some(&path), data)),
         Err(e) if request.is_cacheable() => load_saved(&state, &path, e),
         Err(e) => Err(e),
@@ -247,11 +252,26 @@ async fn install_update(app: AppHandle) -> Res<()> {
     updates::install(app).await
 }
 
+/// "https://bank.example@evil.example" really opens evil.example.
+fn is_plain_link(url: &url::Url) -> bool {
+    url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+}
+
+/// The window only ever shows Rivet itself. Other pages open in the browser.
+fn is_own_page(url: &url::Url) -> bool {
+    match (url.scheme(), url.host_str()) {
+        ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost")) => true,
+        ("http", Some("localhost")) => cfg!(dev) && url.port() == Some(1420),
+        ("about", None) => url.path() == "blank",
+        _ => false,
+    }
+}
+
 /// Opens a web link in the user's browser. Only https links are allowed.
 #[tauri::command]
 fn open_link(app: AppHandle, url: String) -> Res<()> {
     let bad = || ClientError::new("invalid", "That link can't be opened.");
-    let url = url::Url::parse(&url).ok().filter(|u| u.scheme() == "https").ok_or_else(bad)?;
+    let url = url::Url::parse(&url).ok().filter(is_plain_link).ok_or_else(bad)?;
     app.opener().open_url(url.as_str(), None::<&str>).map_err(|_| bad())
 }
 
@@ -287,6 +307,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri::plugin::Builder::<tauri::Wry>::new("own-pages").on_navigation(|_, url| is_own_page(url)).build())
         .setup(|app| {
             #[cfg(desktop)]
             app.handle().plugin(tauri_plugin_updater::Builder::new().build())?;
@@ -342,5 +363,35 @@ pub fn run() {
     if let Err(error) = builder.run(tauri::generate_context!()) {
         eprintln!("Rivet couldn't start: {error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(text: &str) -> url::Url {
+        url::Url::parse(text).unwrap_or_else(|e| panic!("{text}: {e}"))
+    }
+
+    #[test]
+    fn only_honest_https_links_open() {
+        assert!(is_plain_link(&url("https://example.org/a?b#c")));
+        for bad in
+            ["http://example.org", "file:///c:/x.exe", "https://bank.example@evil.example/", "javascript:alert(1)"]
+        {
+            assert!(!is_plain_link(&url(bad)), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_window_stays_on_rivet() {
+        assert!(is_own_page(&url("tauri://localhost/index.html#/home")));
+        assert!(is_own_page(&url("http://tauri.localhost/#/home")));
+        for bad in
+            ["https://example.org", "http://tauri.localhost.evil.example/", "data:text/html,hi", "file:///c:/x.html"]
+        {
+            assert!(!is_own_page(&url(bad)), "{bad}");
+        }
     }
 }

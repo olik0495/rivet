@@ -19,7 +19,7 @@ try {
     spawn("cargo", ["test", "-q", "-p", "rivet-e2e", "--no-run"], { cwd: root, env, stdio: "inherit" }).on("exit", done),
   );
   // All tests share one address, so only that brake is loosened here.
-  writeFileSync(config, readFileSync(join(root, "backend", "wrangler.toml"), "utf8").replace(/limit = \d+/, "limit = 100000"));
+  writeFileSync(config, readFileSync(join(root, "backend", "wrangler.toml"), "utf8").replace(/limit = \d+/g, "limit = 100000"));
   migrate(state);
   d1(state, ["execute", "rivet", "--file", join(root, "scripts", "test-seed.sql")]);
   backend = await start({ state, port, config: "wrangler.test.toml", quiet: true });

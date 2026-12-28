@@ -8,7 +8,7 @@ import { closeTop, compose } from "./dialogs";
 import { h, icon, type Icon } from "./dom";
 import { avatar } from "./format";
 import { empty, failure } from "./list";
-import { page, path, startRouter, type View } from "./router";
+import { go, page, path, startRouter, type View } from "./router";
 import { APP, state } from "./state";
 import type { Me } from "./types";
 import { clips } from "./views/clips";
@@ -74,8 +74,11 @@ addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || !state.me) return;
   const typing = (e.target as HTMLElement).closest?.("input, textarea, select, dialog, .menu");
   if (e.key === "n" && !typing) { e.preventDefault(); compose(); }
-  if (e.key === "/" && !typing) { e.preventDefault(); location.hash.startsWith("#/explore") || (location.hash = "#/explore/recent"); setTimeout(() => document.querySelector<HTMLElement>(".search input")?.focus()); }
+  if (e.key === "/" && !typing) { e.preventDefault(); if (!path().startsWith("/explore")) go("/explore/recent"); setTimeout(() => document.querySelector<HTMLElement>(".search input")?.focus()); }
 });
+
+// A middle click would open a second, empty window.
+addEventListener("auxclick", (e) => { if ((e.target as Element).closest?.("a")) e.preventDefault(); });
 
 async function start(): Promise<void> {
   app.replaceChildren(h("div", { class: "splash", role: "status", "aria-label": "Starting" }, h("i", { class: "mark" })));

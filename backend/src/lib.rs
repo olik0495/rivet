@@ -61,6 +61,15 @@ fn id(text: &str) -> Res<i64> {
     }
 }
 
+async fn brake(env: &Env, limiter: &str, who: &str) -> Res<()> {
+    match env.rate_limiter(limiter) {
+        Ok(limiter) if !limiter.limit(who.to_owned()).await?.success => {
+            Err(ApiError::new(429, "rate_limited", "Too many requests. Please slow down for a minute."))
+        }
+        _ => Ok(()),
+    }
+}
+
 async fn route(req: &mut Request, env: &Env, db: &Db) -> Res<Response> {
     let incoming = Incoming::read(req).await?;
     let path: Vec<&str> = incoming.path.split('/').collect();
@@ -70,11 +79,7 @@ async fn route(req: &mut Request, env: &Env, db: &Db) -> Res<Response> {
         return json(serde_json::json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }));
     }
     // A quick, approximate brake per address. The strict limits are in D1.
-    if let Ok(limiter) = env.rate_limiter("IP_LIMITER")
-        && !limiter.limit(incoming.ip.clone()).await?.success
-    {
-        return Err(ApiError::new(429, "rate_limited", "Too many requests. Please slow down for a minute."));
-    }
+    brake(env, "IP_LIMITER", &incoming.network).await?;
 
     // Routes that work without an account.
     match (method, path.as_slice()) {
@@ -95,8 +100,10 @@ async fn route(req: &mut Request, env: &Env, db: &Db) -> Res<Response> {
     }
 
     let signed = auth::verify_request(req, &incoming)?;
+    // The same per account, for someone who spreads requests over addresses.
+    brake(env, "KEY_LIMITER", &signed.public_key).await?;
     let me = Viewer::from_request(db, &incoming, signed).await?;
-    let response = signed_in(&incoming, method, &path, db, &me).await?;
+    let response = signed_in(&incoming, method, &path, env, db, &me).await?;
     if me.has_unused_code() {
         // A successful change must have used up its single-use code.
         return Err(ApiError::internal("a change skipped commit()"));
@@ -104,13 +111,13 @@ async fn route(req: &mut Request, env: &Env, db: &Db) -> Res<Response> {
     Ok(response)
 }
 
-async fn signed_in(incoming: &Incoming, method: &str, path: &[&str], db: &Db, me: &Viewer) -> Res<Response> {
+async fn signed_in(incoming: &Incoming, method: &str, path: &[&str], env: &Env, db: &Db, me: &Viewer) -> Res<Response> {
     let on = method == "PUT";
     let query = incoming.param("q").unwrap_or_default();
     match (method, path) {
         ("GET", ["v1", "me"]) => json(users::me(db, me).await?),
         ("PUT", ["v1", "me"]) => json(users::edit(db, me, incoming.json()?).await?),
-        ("DELETE", ["v1", "me"]) => done(users::delete(db, me, incoming.json()?).await?),
+        ("DELETE", ["v1", "me"]) => done(users::delete(env, db, me, incoming.json()?).await?),
         ("GET", ["v1", "blocks"]) => json(users::blocks(db, me, incoming.cursor()?).await?),
 
         ("GET", ["v1", "feed", "home"]) => json(feeds::home(db, me, incoming.cursor()?).await?),

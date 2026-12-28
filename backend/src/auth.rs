@@ -4,11 +4,12 @@ use crate::{
     error::{ApiError, Res},
 };
 use ed25519_dalek::{Signature, VerifyingKey};
+use futures_util::TryStreamExt;
 use hmac::{Hmac, KeyInit, Mac};
 use rivet_types::signing::{self, HEADER_KEY, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP, NONCE_BYTES};
 use serde::Deserialize;
 use sha2::Sha256;
-use std::cell::RefCell;
+use std::{cell::RefCell, net::IpAddr};
 use worker::{D1PreparedStatement, D1Result, Env, Request};
 
 const CHALLENGE_SECONDS: i64 = 120;
@@ -26,10 +27,42 @@ pub struct Incoming {
     pub query: Vec<(String, String)>,
     path_and_query: String,
     pub body: Vec<u8>,
-    pub ip: String,
+    /// The caller's address, or for IPv6 the part that identifies their network.
+    pub network: String,
 }
 
 const MAX_BODY: usize = 8 * 1024;
+
+/// One IPv6 customer usually controls a whole /64, so that counts as one
+/// address. Otherwise they could dodge every limit by switching addresses.
+fn network(ip: &str) -> String {
+    match ip.parse::<IpAddr>() {
+        Ok(IpAddr::V6(v6)) => v6.segments()[..4].iter().map(|s| format!("{s:x}:")).collect(),
+        _ => ip.to_owned(),
+    }
+}
+
+/// Reads the body and stops as soon as it is too large, whatever length the
+/// request claimed to have.
+async fn read_body(req: &mut Request) -> Res<Vec<u8>> {
+    let too_large = || ApiError::new(413, "too_large", "That request is too large.");
+    let declared = req.headers().get("content-length")?.and_then(|n| n.parse::<usize>().ok());
+    if declared.is_some_and(|n| n > MAX_BODY) {
+        return Err(too_large());
+    }
+    let mut body = Vec::new();
+    if req.inner().body().is_none() {
+        return Ok(body);
+    }
+    let mut stream = req.stream()?;
+    while let Some(chunk) = stream.try_next().await? {
+        if body.len() + chunk.len() > MAX_BODY {
+            return Err(too_large());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
 
 impl Incoming {
     pub async fn read(req: &mut Request) -> Res<Self> {
@@ -39,15 +72,8 @@ impl Incoming {
             (Some(h), None) => h.to_owned(),
             _ => return Err(ApiError::invalid("Missing host.")),
         };
-        let declared = req.headers().get("content-length")?.and_then(|n| n.parse::<usize>().ok());
-        if declared.is_some_and(|n| n > MAX_BODY) {
-            return Err(ApiError::new(413, "too_large", "That request is too large."));
-        }
         let method = req.method().to_string();
-        let body = if method == "GET" { Vec::new() } else { req.bytes().await? };
-        if body.len() > MAX_BODY {
-            return Err(ApiError::new(413, "too_large", "That request is too large."));
-        }
+        let body = if method == "GET" { Vec::new() } else { read_body(req).await? };
         let path_and_query = match url.query() {
             Some(q) => format!("{}?{q}", url.path()),
             None => url.path().to_owned(),
@@ -59,7 +85,7 @@ impl Incoming {
             query: url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect(),
             path_and_query,
             body,
-            ip: req.headers().get("cf-connecting-ip")?.unwrap_or_else(|| "local".into()),
+            network: network(req.headers().get("cf-connecting-ip")?.as_deref().unwrap_or("local")),
         })
     }
 
@@ -244,4 +270,16 @@ pub async fn forget_expired(db: &Db) -> Res<()> {
     ])
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::network;
+
+    #[test]
+    fn one_ipv6_customer_counts_once() {
+        assert_eq!(network("2001:db8:1:2::1"), network("2001:db8:1:2:ffff:1:2:3"));
+        assert_ne!(network("2001:db8:1:2::1"), network("2001:db8:1:3::1"));
+        assert_eq!(network("203.0.113.9"), "203.0.113.9");
+    }
 }

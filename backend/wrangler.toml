@@ -2,6 +2,8 @@ name = "rivet-api"
 main = "build/index.js"
 compatibility_date = "2026-12-17"
 workers_dev = true
+# Old versions must not stay reachable at their own addresses.
+preview_urls = false
 
 [build]
 command = "worker-build --release"
@@ -30,3 +32,8 @@ migrations_dir = "../migrations"
 name = "IP_LIMITER"
 namespace_id = "7401"
 simple = { limit = 300, period = 60 }
+
+[[ratelimits]]
+name = "KEY_LIMITER"
+namespace_id = "7402"
+simple = { limit = 180, period = 60 }
