@@ -1,0 +1,129 @@
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+concurrency:
+  group: release
+  cancel-in-progress: false
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  prepare:
+    name: Check and create draft
+    runs-on: ubuntu-24.04
+    outputs:
+      id: ${{ steps.draft.outputs.id }}
+      android: ${{ steps.secrets.outputs.android }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Version, repo and API address
+        run: node scripts/check-config.mjs --release "$TAG"
+      - name: The live API answers
+        run: curl --fail --silent --show-error --retry 3 "$(node -p 'require("./rivet.config.json").api_url')/health"
+      - name: Which secrets are set?
+        id: secrets
+        env:
+          UPDATER: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' && secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD != '' }}
+          ANDROID: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' }}
+        run: |
+          if [ "$UPDATER" != true ]; then echo "::error::The updater signing secrets are missing, so installed apps couldn't update."; exit 1; fi
+          if [ "$ANDROID" != true ]; then echo "::warning title=No Android build::The Android signing secrets are missing. This release will be desktop only."; fi
+          echo "android=$ANDROID" >> "$GITHUB_OUTPUT"
+      - name: Create the draft release
+        id: draft
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --draft --verify-tag --title "Rivet $TAG" --generate-notes
+          echo "id=$(gh release view "$TAG" --json databaseId --jq .databaseId)" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    name: ${{ matrix.name }}
+    needs: prepare
+    strategy:
+      # One at a time, because both add their part to the same latest.json.
+      max-parallel: 1
+      matrix:
+        include:
+          - { name: Windows, os: windows-latest }
+          - { name: Linux, os: ubuntu-22.04 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: npm }
+      - name: System packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf xdg-utils \
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: app
+          releaseId: ${{ needs.prepare.outputs.id }}
+          tagName: ${{ github.ref_name }}
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
+          args: --config src-tauri/tauri.release.conf.json
+
+  android:
+    name: Android
+    needs: prepare
+    if: needs.prepare.outputs.android == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: npm }
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 21 }
+      - name: Android NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK" "platform-tools" >/dev/null || true
+          test -d "$ANDROID_HOME/ndk/$NDK"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
+        env: { NDK: 30.0.16248370 }
+      - run: rustup toolchain install stable --profile minimal --target aarch64-linux-android,armv7-linux-androideabi
+      - run: rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - name: Signing key
+        run: |
+          base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/release.jks"
+          printf 'keyAlias=%s\npassword=%s\nstoreFile=%s\n' "$ALIAS" "$PASSWORD" "$RUNNER_TEMP/release.jks" > app/src-tauri/gen/android/keystore.properties
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      - run: npm run tauri -w app -- android build --apk --target aarch64 armv7
+      - name: Check the signature and attach the APK
+        run: |
+          apk=$(find app/src-tauri/gen/android/app/build/outputs/apk -name '*release.apk' | head -1)
+          "$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)apksigner" verify --print-certs "$apk"
+          cp "$apk" "Rivet_${TAG#v}_android.apk"
+          gh release upload "$TAG" "Rivet_${TAG#v}_android.apk" --clobber
+      - name: Remove the signing key
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks" app/src-tauri/gen/android/keystore.properties
+
+  publish:
+    name: Publish when complete
+    needs: [prepare, desktop, android]
+    if: ${{ !cancelled() && needs.desktop.result == 'success' && (needs.android.result == 'success' || needs.android.result == 'skipped') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: node scripts/check-assets.mjs "$TAG" ${{ needs.prepare.outputs.android == 'true' && '--android' || '' }}
+      - run: gh release edit "$TAG" --draft=false --latest

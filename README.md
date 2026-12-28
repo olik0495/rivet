@@ -1,0 +1,100 @@
+# Rivet
+
+A small microblog with a feed of vertical clips, for Windows, Linux and Android. Accounts are Ed25519 keys instead of passwords. The app is Tauri 2 (Rust and TypeScript), the server is a Rust Cloudflare Worker with a D1 database, and everything runs on free plans that need no credit card.
+
+## Run it locally
+
+You need [Rust](https://rustup.rs), Node 24 or newer, and Tauri's [system packages](https://v2.tauri.app/start/prerequisites/). You don't need a Cloudflare account.
+
+```sh
+rustup target add wasm32-unknown-unknown
+npm install
+npm run dev:api     # the real backend on http://127.0.0.1:8787, with demo data
+npm run dev:app     # in a second terminal: the desktop app
+```
+
+Debug builds show demo accounts on the welcome screen. `npm run dev:api -- --fresh` starts with a clean database. An Android emulator reaches the same server at `http://10.0.2.2:8787`; only debug builds allow plain HTTP.
+
+| Command | What it checks |
+| --- | --- |
+| `cargo test --workspace --exclude rivet-e2e` | Unit tests |
+| `npm run test:api` | The API, on a real local Worker and D1 |
+| `npm run test:app` | Two real desktop apps using each other (Windows) |
+| `node scripts/test-linux.mjs` | Keyring, H.264 and VP9 playback on Linux; the setup is in `ci.yml` |
+| `npm run check:config` | That names, versions and addresses agree |
+
+## Settings to fill in
+
+| Value | Where |
+| --- | --- |
+| GitHub `owner/name` | `repo` in `rivet.config.json`, plus the updater endpoint and `identifier` in `app/src-tauri/tauri.conf.json` |
+| Worker address | `api_url` in `rivet.config.json` |
+| D1 `database_id` | `backend/wrangler.toml` |
+
+`npm run check:config` lists whatever is missing. Releases fail until all of it is set.
+
+## Deploy the backend
+
+```sh
+cd backend
+npx wrangler login
+npx wrangler d1 create rivet        # copy database_id into wrangler.toml
+npx wrangler d1 migrations apply rivet --remote
+node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))" | npx wrangler secret put SERVER_SECRET
+npx wrangler deploy                 # copy the address into rivet.config.json
+```
+
+Never change `SERVER_SECRET` later: handles of deleted accounts are reserved with it.
+
+To make yourself a moderator, sign up in the app, then run:
+
+```sh
+npx wrangler d1 execute rivet --remote --command "UPDATE users SET is_admin = 1 WHERE handle = 'your_handle'"
+```
+
+`scripts/seed-clips.sql` holds a few openly licensed clips with credits. Replace `bruno` with your handle and run it with `d1 execute rivet --remote --file`.
+
+## Signing keys
+
+**Back up both keys somewhere safe, outside this computer.** If you lose one, people who already installed Rivet can't update to newer versions.
+
+**Desktop updates.** The key and its password are in `secrets/`, which Git ignores. The release workflow reads them from the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+
+**Android.** Create a keystore once, using one password for everything:
+
+```sh
+keytool -genkeypair -v -keystore secrets/android.jks -storetype PKCS12 -keyalg RSA -keysize 4096 -validity 10000 -alias rivet
+```
+
+Add these repository secrets: `ANDROID_KEYSTORE_BASE64` (the file, base64 encoded), `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_ALIAS` (`rivet`). Without them, releases are desktop only and show a warning.
+
+## Release
+
+1. `node scripts/set-version.mjs 0.2.0`, then commit and push. The Android `versionCode` comes from this version, so it always goes up.
+2. Wait for CI to pass on `main`.
+3. `git tag v0.2.0 && git push origin v0.2.0`
+
+The workflow makes a draft, builds and signs everything, and publishes only when every file and a valid `latest.json` are attached. The website picks up the new files by itself. For the website, set **Settings → Pages → Source** to **GitHub Actions** once.
+
+## Linux video
+
+WebKitGTK plays clips through GStreamer. The AppImage bundles what it needs. With the `.deb` or `.rpm`, MP4 (H.264) clips may need:
+
+- Debian and Ubuntu: `gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav`
+- Fedora: `gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugin-libav`
+
+Rivet also needs a system keyring, such as GNOME Keyring or KWallet. It won't store keys in a plain file.
+
+## Known limits
+
+- **A lost key can't be recovered.** Only the encrypted backup brings an account back.
+- **Free plan limits:** 100,000 requests, 5 million database rows read and 100,000 rows written per day. When one runs out, the app shows saved posts and a message until midnight UTC.
+- **Clips are links** to MP4 or WebM files on other sites. Those sites see viewers' IP addresses, and a clip stops working if its file goes away.
+- Signed reads expire after about a minute, but only logins and changes use a stored single-use code. Storing one for every read would use up the daily write limit.
+- The Windows installer has no paid certificate, so SmartScreen warns about it.
+- Android updates are installed by hand. Google is extending [developer verification](https://developer.android.com/developer-verification) to apps shared outside Play, so check its rules before each Android release.
+- No iOS, macOS, direct messages, notifications or video uploads.
+
+## Licence
+
+[MIT](LICENSE). The Barlow fonts use the SIL Open Font License. Demo clips belong to the authors credited on each one.

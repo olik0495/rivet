@@ -13,7 +13,7 @@ use db::Db;
 use error::{ApiError, Res};
 use rivet_types::api::{Challenge, ChallengeRequest, Done, Login, ResolveReport};
 use serde::Serialize;
-use worker::{Context, Env, Request, Response, event};
+use worker::{Context, Env, Request, Response, ScheduleContext, ScheduledEvent, console_error, event};
 
 #[event(fetch)]
 async fn fetch(mut req: Request, env: Env, _ctx: Context) -> worker::Result<Response> {
@@ -31,6 +31,19 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> worker::Result<Resp
         headers.set("x-rows-written", &db.rows_written.get().to_string())?;
     }
     Ok(response)
+}
+
+/// Runs once a day, so that sign-up fingerprints and used codes don't stay
+/// longer than the privacy page says, even when nobody uses the app.
+#[event(scheduled)]
+async fn cleanup(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+    let cleaned = match env.d1("DB") {
+        Ok(d1) => auth::forget_expired(&Db::new(d1)).await.is_ok(),
+        Err(_) => false,
+    };
+    if !cleaned {
+        console_error!("internal error: the daily cleanup failed");
+    }
 }
 
 fn json<T: Serialize>(value: T) -> Res<Response> {

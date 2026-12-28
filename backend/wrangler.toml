@@ -7,8 +7,16 @@ workers_dev = true
 command = "worker-build --release"
 watch_dir = ["src", "../crates/types/src"]
 
+# Daily cleanup of expired codes and sign-up fingerprints.
+[triggers]
+crons = ["17 0 * * *"]
+
+# Keep error messages, but no log of who requested what.
 [observability]
 enabled = true
+[observability.logs]
+enabled = true
+invocation_logs = false
 
 # `database_id` only exists after the database is created on Cloudflare. Until
 # then this placeholder is enough for local development. See README.md.

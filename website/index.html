@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://api.github.com; object-src 'none'; base-uri 'none'" />
+    <title>Rivet: short posts and vertical clips</title>
+    <meta name="description" content="A small, open microblog with a vertical clips feed, for Windows, Linux and Android. No passwords, no email address, no ads." />
+    <meta name="theme-color" content="#12181a" />
+    <link rel="icon" href="icon.png" />
+    <link rel="stylesheet" href="site.css" />
+    <script type="module" src="site.js"></script>
+  </head>
+  <body>
+    <header class="top">
+      <a class="brand" href="./"><img src="icon.png" alt="" width="36" height="36" />Rivet</a>
+      <nav><a href="#install">Installing</a><a href="privacy.html">Privacy</a><a href="rules.html">Content rules</a><a href="https://github.com/{{REPO}}">Source code</a></nav>
+    </header>
+    <main>
+      <section class="hero">
+        <div>
+          <h1>Say it short.<br />Show it tall.</h1>
+          <p class="lead">Rivet is a small, open microblog with a feed of vertical clips. You sign in with a key that stays on your device, not with a password or an email address.</p>
+          <div class="downloads" id="downloads">
+            <a class="button" data-asset="windows" href="https://github.com/{{REPO}}/releases/latest"><b>Windows</b><small>Installer</small></a>
+            <a class="button" data-asset="appimage" href="https://github.com/{{REPO}}/releases/latest"><b>Linux</b><small>AppImage</small></a>
+            <a class="button" data-asset="apk" href="https://github.com/{{REPO}}/releases/latest"><b>Android</b><small>APK</small></a>
+          </div>
+          <p class="fine" id="release">Also as <a data-asset="deb" href="https://github.com/{{REPO}}/releases/latest">.deb</a> and <a data-asset="rpm" href="https://github.com/{{REPO}}/releases/latest">.rpm</a>. Every version is on the <a href="https://github.com/{{REPO}}/releases">releases page</a>.</p>
+        </div>
+        <div class="shots">
+          <img class="desk" src="desktop.png" width="1620" height="1080" alt="Rivet on a computer, showing recent posts, one of them quoting another" />
+          <img class="phone" src="clips.png" width="585" height="1170" alt="Rivet at phone size, playing a clip of a restored Victorian steam engine" />
+        </div>
+      </section>
+
+      <section class="facts">
+        <div><h2>Your key is your account</h2><p>Rivet makes a secret key and keeps it in your device's protected storage. Save an encrypted backup: if you lose the key, nobody can recover the account, including us.</p></div>
+        <div><h2>Clips from anywhere</h2><p>Share a direct link to an MP4 or WebM video. It plays from the site that hosts it, so that site can see the IP address of everyone who watches.</p></div>
+        <div><h2>Room for everyone</h2><p>Rivet runs on free services with daily limits. On a very busy day it may show saved posts until midnight UTC.</p></div>
+      </section>
+
+      <section class="install" id="install">
+        <h2>What you'll see when installing</h2>
+        <article>
+          <h3>Windows</h3>
+          <p>Windows will probably show a blue box that says "Windows protected your PC". That's SmartScreen, and it appears because Rivet isn't signed with a paid certificate, so Microsoft doesn't know who made it. The warning is a fair one: only continue if you downloaded the file from this page or from our releases page.</p>
+          <p>To continue, choose <b>More info</b>, then <b>Run anyway</b>. Later updates are checked against Rivet's own signing key before they install.</p>
+        </article>
+        <article>
+          <h3>Linux</h3>
+          <p>Make the AppImage executable, then open it. Rivet needs a system keychain such as GNOME Keyring or KWallet to protect your key. To play MP4 clips with the .deb or .rpm, you may need extra GStreamer packages:</p>
+          <pre><code>sudo apt install gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav</code></pre>
+        </article>
+        <article>
+          <h3>Android</h3>
+          <p>Rivet isn't in the Play Store. Android will ask you to allow your browser to install apps, and Play Protect may ask to scan the file. That caution is sensible, because apps from outside the store haven't been reviewed by Google. You can turn the permission off again afterwards.</p>
+          <p>Rivet tells you when a new version is out, but you install it yourself. Google is also bringing in checks on who makes apps shared outside the store, so these steps may change during 2027.</p>
+        </article>
+      </section>
+    </main>
+    <footer><p>Rivet is open source under the MIT licence.</p><p>Pictured clip: <a href="https://commons.wikimedia.org/wiki/File:Crossness_prince_consort_pumping.webm">Crossness prince consort pumping</a> by Secretlondon, <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>.</p></footer>
+  </body>
+</html>

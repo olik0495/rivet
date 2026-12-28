@@ -235,3 +235,13 @@ pub async fn login(env: &Env, db: &Db, host: &str, login: &rivet_types::api::Log
     viewer.commit(db, vec![]).await?;
     Ok(viewer)
 }
+
+/// Deletes used codes and sign-up fingerprints that are no longer needed.
+pub async fn forget_expired(db: &Db) -> Res<()> {
+    db.batch(vec![
+        db.stmt("DELETE FROM nonces WHERE ts < ?1", &[V::I(now() - NONCE_KEEP_SECONDS)])?,
+        db.stmt("DELETE FROM signup_log WHERE day < ?1", &[V::I(now() / 86_400 - 1)])?,
+    ])
+    .await?;
+    Ok(())
+}

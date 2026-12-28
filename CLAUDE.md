@@ -1,0 +1,37 @@
+# Rivet
+
+Microblog and vertical clips. Tauri 2 app, Rust Worker, D1. Setup, deployment and releases are in README.md.
+
+## Structure
+
+- `crates/types`: request and response types, validation, and the text that gets signed. Used by both sides.
+- `crates/client`: signed API client and the encrypted key backup. `crates/e2e`: API tests.
+- `backend/src`: the Worker. `lib.rs` lists every route. `media.rs` has the `MediaStorage` trait for a future upload host.
+- `migrations`: D1 schema, counters and limits. Never edit a migration that has been deployed; add a new one.
+- `app/src`: TypeScript UI without a framework. `app/src-tauri/src`: keys, cache, signing, API calls, updates.
+- `scripts`: local backend, tests, release checks. `website`: static site, built by `build-site.mjs`.
+
+## Commands
+
+`npm run dev:api`, `npm run dev:app`, `npm run test:api`, `npm run test:app`, `npm run check -w app`, `npm run check:config`, `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and clippy for `rivet-backend` with `--target wasm32-unknown-unknown`.
+
+Before a commit, run formatting, both clippy runs and the tests for whatever changed.
+
+## Free plan rules
+
+- 10 ms CPU per request. 5M rows read and 100k rows written per day; every index entry touched by a write counts as a row.
+- No `COUNT(*)`, `OFFSET` or full scans in feeds. Page by id, use the partial indexes, and keep counts in columns updated by triggers.
+- Put related statements in one `db.batch()`. `crates/e2e` has cost budgets; don't raise one without a reason.
+- Never store video in D1. Don't add R2 or anything that asks for a credit card.
+
+## Conventions
+
+- Every change goes through `Viewer::commit`, which stores the single-use code and applies write limits in the same transaction.
+- Only parameterised SQL. Validate in `crates/types` and again on the server.
+- UI text goes through `h()` and `rich()`, never `innerHTML`.
+- The UI never sees the private key and never picks an API path: `read` and `write` in `requests.rs` map names to paths.
+- Desktop-only code, such as the updater, sits behind `#[cfg(desktop)]` and a target-specific dependency.
+- Plain HTTP works in debug builds only.
+- Names and addresses live in `rivet.config.json`. Run `npm run check:config` after changing them.
+- Text people read: short, plain sentences that say what to do next.
+- Never commit `secrets/`, `.dev.vars`, keystores or `keystore.properties`.
