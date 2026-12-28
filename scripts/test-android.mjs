@@ -77,6 +77,9 @@ try {
   phone.shell("input keyevent BACK");
   await phone.gone("Discard this draft?");
   check(await phone.eval(`return document.querySelector('dialog textarea')?.value.includes('${suffix}')`), "the back button asks before throwing a draft away");
+  // Closing the question brings the keyboard back, which moves the button.
+  for (let i = 0; i < 12 && !keyboard(); i++) await sleep(250);
+  await sleep(1000);
   await phone.click("dialog button[type=submit]", "Post");
   await phone.text(`Hello from a phone ${suffix}`);
   step("posted with the on-screen keyboard");
