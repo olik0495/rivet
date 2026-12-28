@@ -1,9 +1,9 @@
 // Drives the real app through its web view's debugging port: WebView2 on
 // Windows here, Android's WebView in android-driver.mjs.
-import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 // GitHub's machines are much slower than an ordinary computer.
 const patience = process.env.GITHUB_ACTIONS ? 4 : 1;
@@ -22,10 +22,26 @@ export class App {
   }
 
   async launch() {
-    const { exe, port, api, env } = this.options;
+    const { port, api, env } = this.options;
+    let { exe } = this.options;
+    const webview = join(this.folder, "webview");
+    const flags = `--remote-debugging-port=${port} --autoplay-policy=no-user-gesture-required`;
+    if (process.env.GITHUB_ACTIONS) {
+      // GitHub runs everything as administrator, and WebView2 then ignores its
+      // environment variables. Machine policies still work; they go by file
+      // name, so each copy of the app gets its own.
+      const own = `rivet-${this.name}.exe`;
+      const copy = join(dirname(exe), own);
+      if (!this.launched) copyFileSync(exe, copy);
+      exe = copy;
+      const set = (key, value) => execFileSync("reg", ["add", `HKLM\\SOFTWARE\\Policies\\Microsoft\\Edge\\WebView2\\${key}`, "/v", own, "/t", "REG_SZ", "/d", value, "/f"], { stdio: "ignore" });
+      set("AdditionalBrowserArguments", flags);
+      set("UserDataFolder", webview);
+    }
+    this.launched = true;
     this.child = spawn(exe, [], {
       env: { ...process.env, RIVET_API_URL: api, RIVET_PROFILE: `-test-${this.name}`, RIVET_TEST_BACKUP: this.backup,
-        WEBVIEW2_USER_DATA_FOLDER: join(this.folder, "webview"), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --autoplay-policy=no-user-gesture-required`, ...env },
+        WEBVIEW2_USER_DATA_FOLDER: webview, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: flags, ...env },
       stdio: ["ignore", "ignore", "pipe"],
     });
     this.child.stderr.on("data", (d) => this.errors.push(`${this.name}: ${String(d).trim()}`));
