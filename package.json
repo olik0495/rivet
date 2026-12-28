@@ -12,7 +12,10 @@
     "test:app": "node scripts/test-app.mjs",
     "dev:app": "npm run tauri -w app -- dev",
     "site": "node scripts/build-site.mjs",
-    "check:config": "node scripts/check-config.mjs"
+    "check:config": "node scripts/check-config.mjs",
+    "test:android": "node scripts/test-android.mjs",
+    "android:debug": "node scripts/build-android.mjs --debug",
+    "android:release": "node scripts/build-android.mjs"
   },
   "devDependencies": {
     "wrangler": "4.177.0"

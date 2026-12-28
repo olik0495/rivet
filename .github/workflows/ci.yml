@@ -84,3 +84,23 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: always()
         with: { name: linux-screenshot, path: linux.png, if-no-files-found: ignore }
+
+  android:
+    name: Android app
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24, cache: npm }
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 21 }
+      - name: Android NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK" >/dev/null || true
+          test -d "$ANDROID_HOME/ndk/$NDK"
+          echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
+        env: { NDK: 30.0.16248370 }
+      - run: rustup toolchain install stable --profile minimal --target x86_64-linux-android && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - run: npm run android:debug -- --emulator

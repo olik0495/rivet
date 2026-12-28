@@ -1,0 +1,200 @@
+// Uses the real debug app on a running emulator or connected phone.
+//   npm run test:android [-- --shots <folder>] [-- --apk <file>]
+// Build the app first: npm run android:debug
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
+import { Phone } from "./android-driver.mjs";
+import { d1, migrate, prepare, start } from "./backend.mjs";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const option = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
+const shots = option("--shots");
+const apk = option("--apk") ?? join(root, "dist", "android", "rivet-debug.apk");
+if (shots) mkdirSync(shots, { recursive: true });
+const id = JSON.parse(readFileSync(join(root, "app/src-tauri/tauri.conf.json"), "utf8")).identifier;
+const state = mkdtempSync(join(tmpdir(), "rivet-android-test-"));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const step = (text) => console.log(`  ok  ${text}`);
+const check = (ok, text) => { if (!ok) throw new Error(`Failed: ${text}`); step(text); };
+const suffix = Date.now().toString(36).slice(-5);
+const uma = `uma_${suffix}`;
+const phone = new Phone(id);
+const drawn = () => phone.eval("await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))").catch(() => {});
+const shot = async (name) => { if (shots) { await drawn(); await sleep(900); await phone.shot(join(shots, `${name}.png`)); } };
+const keyboard = () => /mInputShown=true/.test(phone.shell("dumpsys input_method | grep mInputShown || true"));
+let backend, failed = false;
+
+try {
+  phone.adb("install", "-r", apk);
+  phone.shell(`pm clear ${id}`);
+  prepare();
+  migrate(state);
+  d1(state, ["execute", "rivet", "--file", join(root, "scripts", "seed.sql")]);
+  const clip = (n, file) => `(2, 1, 'Test clip ${n}', 'https://test-videos.co.uk/vids/${file}', 'test-videos.co.uk', unixepoch() - ${1000 - n})`;
+  d1(state, ["execute", "rivet", "--command", `INSERT INTO posts (author_id, kind, body, media_url, credit, created_at) VALUES ${[
+    clip(1, "jellyfish/mp4/h264/360/Jellyfish_360_10s_1MB.mp4"), clip(2, "jellyfish/webm/vp9/360/Jellyfish_360_10s_1MB.webm"),
+    clip(3, "bigbuckbunny/webm/vp9/360/Big_Buck_Bunny_360_10s_1MB.webm"), clip(4, "bigbuckbunny/mp4/h264/360/Big_Buck_Bunny_360_10s_1MB.mp4")]}`]);
+  backend = await start({ state, port: 8787, quiet: true });
+
+  await phone.launch();
+  await phone.text("Create account");
+  await shot("01-welcome");
+  const size = phone.shell("wm size").match(/(\d+)x(\d+)/).slice(1).map(Number);
+  const web = phone.webView();
+  check(web.y > 0 && web.bottom < size[1], "the page stays clear of the status bar and navigation bar");
+
+  await phone.fill("input[placeholder=ada_lovelace]", uma);
+  await phone.fill("input[placeholder='Ada Lovelace']", "Uma Phone");
+  await phone.click(".check input");
+  await phone.click("button[type=submit]", "Create account");
+  await phone.text("Back up your key");
+  step("signed up, over HTTP to this computer (debug build)");
+
+  await phone.fill("dialog input[autocomplete=new-password]", "correct horse battery");
+  await phone.fill("dialog .field:nth-of-type(2) input", "correct horse battery");
+  await phone.click("dialog button[type=submit]");
+  await phone.tapSystem((n) => /^save$/i.test(n.text), "the system's Save button");
+  await phone.text("Backup saved");
+  await shot("02-home");
+  step("key backup saved with Android's own file window");
+
+  await phone.click(".prompt");
+  await phone.until("document.querySelector('dialog textarea')", "the composer");
+  await phone.click("dialog textarea");
+  for (let i = 0; i < 20 && !keyboard(); i++) await sleep(250);
+  await sleep(700);
+  check(keyboard() && await phone.eval("const r = document.querySelector('dialog button[type=submit]').getBoundingClientRect(); return r.bottom <= innerHeight && r.top >= 0"), "the Post button stays above the keyboard");
+  await phone.shell(`input text 'Hello%sfrom%sa%sphone%s${suffix}'`);
+  await phone.until(`document.querySelector('dialog textarea').value.includes('${suffix}')`, "typed text");
+  await shot("03-compose");
+  phone.shell("input keyevent BACK"); // hides the keyboard
+  await sleep(600);
+  phone.shell("input keyevent BACK");
+  await phone.text("Discard this draft?");
+  phone.shell("input keyevent BACK");
+  await phone.gone("Discard this draft?");
+  check(await phone.eval(`return document.querySelector('dialog textarea')?.value.includes('${suffix}')`), "the back button asks before throwing a draft away");
+  await phone.click("dialog button[type=submit]", "Post");
+  await phone.text(`Hello from a phone ${suffix}`);
+  step("posted with the on-screen keyboard");
+
+  await phone.click(".side a", "Explore");
+  await phone.text("Bruno Demo");
+  await phone.click(".post:has(.act-repost) .act-like");
+  await phone.until("document.querySelector('.act-like[aria-pressed=true]')", "a like");
+  await phone.click(".post .act-repost");
+  await phone.until("document.querySelector('.menu')", "the repost menu");
+  phone.shell("input keyevent BACK");
+  await phone.until("!document.querySelector('.menu') && location.hash.startsWith('#/explore')", "back to close only the menu");
+  await phone.click(".post .act-repost");
+  await phone.click(".menu button", "Repost");
+  await phone.text("Reposted.");
+  await shot("04-explore");
+  phone.shell("input keyevent BACK");
+  await phone.until("location.hash === '' || location.hash === '#/home'", "back to the home screen");
+  step("like, repost, and the back button closes menus and goes back");
+  const wide = [];
+  for (const screen of ["/home", "/explore/popular", "/clips", `/u/${uma}`, "/settings", "/p/1", "/search?q=bruno"]) {
+    await phone.go(screen);
+    await sleep(400);
+    if (await phone.eval("return document.documentElement.scrollWidth > innerWidth || document.querySelector('#view').scrollWidth > innerWidth")) wide.push(screen);
+  }
+  check(!wide.length, `no screen is wider than the phone${wide.length ? `: ${wide}` : ""}`);
+  await phone.go("/settings");
+  await shot("05-settings");
+  await phone.click(".setting .button", "Check for updates");
+  await phone.text("latest version", 20000);
+  step("update check answers");
+
+  phone.shell("settings put system accelerometer_rotation 0; settings put system user_rotation 1");
+  await phone.until("innerWidth > innerHeight", "the phone to turn");
+  await phone.go("/explore/recent");
+  await phone.until("document.querySelector('.post')", "posts");
+  await shot("08-landscape");
+  check(await phone.eval("return [...document.querySelectorAll('.side a:not([aria-hidden]), .side .new')].filter((e) => e.checkVisibility()).every((e) => { const r = e.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })"), "the whole menu fits when the phone is on its side");
+  phone.shell("settings put system user_rotation 0");
+  await phone.until("innerWidth < innerHeight", "the phone to turn back");
+
+  await phone.go("/clips");
+  const now = "[...document.querySelectorAll('video')].map((v) => ({ playing: !v.paused && v.currentTime > 0, loaded: v.hasAttribute('src') }))";
+  const only = (n) => `(() => { const v = ${now}; return v.length === 4 && v.every((x, i) => x.playing === (i === ${n})) && v.filter((x) => x.loaded).length <= 3 })()`;
+  await phone.until(only(0), "the first clip (H.264)", 30000);
+  await shot("06-clip");
+  // A busy emulator drops a swipe now and then. Like a person would, try again
+  // when nothing moved, but never accept a swipe that skips a clip.
+  const place = () => phone.eval("const f = document.querySelector('.clips'); return f.scrollTop / f.clientHeight");
+  const swipe = async (from, to, target) => {
+    const before = await place();
+    for (let tries = 0; tries < 4 && Math.abs((await place()) - before) < 0.02; tries++) {
+      phone.shell(`input swipe ${size[0] / 2} ${Math.round(size[1] * from)} ${size[0] / 2} ${Math.round(size[1] * to)} 180`);
+      await sleep(900);
+    }
+    await phone.until(only(target), `clip ${target + 1} to be the only one playing`, 30000);
+    if (Math.abs((await place()) - target) > 0.02) throw new Error(`A swipe stopped at ${await place()} instead of clip ${target + 1}`);
+  };
+  for (let n = 1; n < 4; n++) await swipe(0.7, 0.25, n);
+  for (let n = 2; n >= 0; n--) await swipe(0.3, 0.75, n);
+  step("clips: swiping moves one at a time and only one plays (H.264 and VP9)");
+  await phone.click(".clip .clip-tap");
+  await phone.until("document.querySelector('.clip').classList.contains('paused')", "pause on tap");
+  await phone.click(".clip .clip-tap");
+  await phone.click(".clip .sound");
+  await phone.until("[...document.querySelectorAll('video')].every((v) => !v.muted) && !document.querySelector('video').paused", "sound on");
+  phone.shell("input keyevent HOME");
+  await sleep(1500);
+check(await phone.eval("return document.hidden && [...document.querySelectorAll('video')].every((v) => v.paused)"), "tap to pause, sound, and nothing plays while the app is in the background");
+
+  await phone.stop();
+  await phone.launch();
+  await phone.text(`Hello from a phone ${suffix}`);
+  step("still logged in after a restart (key from Android Keystore)");
+
+  backend.child.kill();
+  await sleep(1500);
+  await phone.go("/explore/recent");
+  await phone.go("/home");
+  await phone.text("Showing what was saved", 20000);
+  await shot("07-offline");
+  step("offline shows saved posts");
+  backend = await start({ state, port: 8787, quiet: true });
+
+  await phone.go("/settings");
+  await phone.click(".setting .button", "Log out");
+  await phone.click("dialog .danger", "Log out");
+  await phone.click("[role=tab]", "I have an account");
+  await phone.click("button", "Choose backup file");
+  await phone.tapSystem((n) => n.text.startsWith(`rivet-key-${uma}`), "the backup in Android's file window");
+  await phone.until("document.querySelector('form textarea').value.length > 50", "the backup's contents");
+  await phone.fill("input[type=password]", "correct horse battery");
+  await phone.click("button[type=submit]", "Log in");
+  await phone.text(`Hello from a phone ${suffix}`);
+  step("logged out, then back in with the backup file");
+
+  // The demo account's secret is 32 bytes of 1, so it's easy to look for.
+  await phone.go("/settings");
+  await phone.click(".setting .button", "Log out");
+  await phone.click("dialog .danger", "Log out");
+  await phone.click(".demo button", "Ada");
+  await phone.text("Bruno Demo");
+  const kept = phone.shell(`run-as ${id} find shared_prefs -type f`).trim();
+  const leaks = phone.shell(`run-as ${id} grep -rlE 'AQEBAQEBAQEB|010101010101|1,1,1,1,1,1,1' . || true`).trim();
+  check(kept && !leaks, `the key is stored, and never in readable form${leaks ? `: ${leaks}` : ""}`);
+
+  const errors = phone.errors.filter((e) => !/update check|api\.github\.com/.test(e));
+  if (errors.length) throw new Error(`The app logged errors:\n${errors.join("\n")}`);
+  console.log("\nAll Android checks passed.");
+} catch (error) {
+  failed = true;
+  console.error(error.message);
+  if (shots) await phone.shot(join(shots, "failed.png")).catch(() => {});
+  try { phone.shell("settings put system user_rotation 0"); } catch { /* the phone is gone */ }
+} finally {
+  await phone.close().catch(() => {});
+  backend?.child.kill();
+  await sleep(500);
+  try { rmSync(state, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch { /* still locked; it's in the temp folder */ }
+}
+process.exit(failed ? 1 : 0);

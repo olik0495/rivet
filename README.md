@@ -13,13 +13,25 @@ npm run dev:api     # the real backend on http://127.0.0.1:8787, with demo data
 npm run dev:app     # in a second terminal: the desktop app
 ```
 
-Debug builds show demo accounts on the welcome screen. `npm run dev:api -- --fresh` starts with a clean database. An Android emulator reaches the same server at `http://10.0.2.2:8787`; only debug builds allow plain HTTP.
+Debug builds show demo accounts on the welcome screen. `npm run dev:api -- --fresh` starts with a clean database. 
+### Android
+
+You need Java 21 and the Android SDK with an NDK (`ANDROID_HOME`, `NDK_HOME` and `JAVA_HOME`; the usual folders are found by themselves), and once:
+
+```sh
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+npm run android:debug     # dist/android/rivet-debug.apk, for emulators and phones
+npm run test:android      # uses the app on a running emulator, on its own database
+```
+
+A debug app on an emulator reaches `npm run dev:api` at `http://10.0.2.2:8787`. For a phone on USB, run `adb reverse tcp:8787 tcp:8787` and build with `RIVET_API_URL=http://127.0.0.1:8787`. Only debug builds allow plain HTTP.
 
 | Command | What it checks |
 | --- | --- |
 | `cargo test --workspace --exclude rivet-e2e` | Unit tests |
 | `npm run test:api` | The API, on a real local Worker and D1 |
 | `npm run test:app` | Two real desktop apps using each other (Windows) |
+| `npm run test:android` | The real Android app on an emulator |
 | `node scripts/test-linux.mjs` | Keyring, H.264 and VP9 playback on Linux; the setup is in `ci.yml` |
 | `npm run check:config` | That names, versions and addresses agree |
 
@@ -67,6 +79,8 @@ keytool -genkeypair -v -keystore secrets/android.jks -storetype PKCS12 -keyalg R
 ```
 
 Add these repository secrets: `ANDROID_KEYSTORE_BASE64` (the file, base64 encoded), `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_ALIAS` (`rivet`). Without them, releases are desktop only and show a warning.
+
+To sign on your own computer, create `app/src-tauri/gen/android/keystore.properties` with `storeFile`, `keyAlias` and `password`, then run `npm run android:release`. Git ignores that file.
 
 ## Release
 

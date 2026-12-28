@@ -1,4 +1,5 @@
-// Drives the real desktop app through WebView2's debugging port. Windows only.
+// Drives the real app through its web view's debugging port: WebView2 on
+// Windows here, Android's WebView in android-driver.mjs.
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -26,10 +27,15 @@ export class App {
       stdio: ["ignore", "ignore", "pipe"],
     });
     this.child.stderr.on("data", (d) => this.errors.push(`${this.name}: ${String(d).trim()}`));
+    await this.connect(port);
+  }
+
+  /** Attaches to the page behind a local debugging port. */
+  async connect(port) {
     let target;
     for (let i = 0; i < 100 && !target; i++) {
       await sleep(200);
-      if (this.child.exitCode !== null) throw new Error(`${this.name} exited early: ${this.errors.join("\n")}`);
+      if (this.child && this.child.exitCode !== null) throw new Error(`${this.name} exited early: ${this.errors.join("\n")}`);
       const pages = await fetch(`http://127.0.0.1:${port}/json`).then((r) => r.json(), () => []);
       target = pages.find((p) => p.type === "page" && !p.url.startsWith("about:"));
     }

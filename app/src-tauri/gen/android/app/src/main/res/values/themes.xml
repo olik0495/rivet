@@ -1,0 +1,7 @@
+<resources>
+    <!-- Always dark, so nothing flashes white before the page appears. -->
+    <style name="Theme.rivet_app" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/ink</item>
+        <item name="android:colorBackground">@color/ink</item>
+    </style>
+</resources>

@@ -9,11 +9,12 @@ Microblog and vertical clips. Tauri 2 app, Rust Worker, D1. Setup, deployment an
 - `backend/src`: the Worker. `lib.rs` lists every route. `media.rs` has the `MediaStorage` trait for a future upload host.
 - `migrations`: D1 schema, counters and limits. Never edit a migration that has been deployed; add a new one.
 - `app/src`: TypeScript UI without a framework. `app/src-tauri/src`: keys, cache, signing, API calls, updates.
+- `app/src-tauri/gen/android`: the Android project. `MainActivity.kt` handles screen edges, the keyboard and the back button. It's edited by hand: don't run `tauri android init` again without checking the diff.
 - `scripts`: local backend, tests, release checks. `website`: static site, built by `build-site.mjs`.
 
 ## Commands
 
-`npm run dev:api`, `npm run dev:app`, `npm run test:api`, `npm run test:app`, `npm run check -w app`, `npm run check:config`, `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and clippy for `rivet-backend` with `--target wasm32-unknown-unknown`.
+`npm run dev:api`, `npm run dev:app`, `npm run test:api`, `npm run test:app`, `npm run android:debug`, `npm run test:android`, `npm run check -w app`, `npm run check:config`, `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, and clippy for `rivet-backend` with `--target wasm32-unknown-unknown`.
 
 Before a commit, run formatting, both clippy runs and the tests for whatever changed.
 

@@ -4,7 +4,7 @@ import "@fontsource/barlow/600.css";
 import "@fontsource/barlow-condensed/600.css";
 import "./styles.css";
 import { asError, checkUpdate, info, resume } from "./api";
-import { compose } from "./dialogs";
+import { closeTop, compose } from "./dialogs";
 import { h, icon, type Icon } from "./dom";
 import { avatar } from "./format";
 import { empty, failure } from "./list";
@@ -20,6 +20,9 @@ import { thread } from "./views/thread";
 import { welcome } from "./views/welcome";
 
 const app = document.getElementById("app")!;
+
+// Android's back button asks this first. See MainActivity.kt.
+(window as { rivetBack?: () => boolean }).rivetBack = closeTop;
 
 function route(parts: string[], query: URLSearchParams): View {
   const [first, second = "", third] = parts;
@@ -42,11 +45,11 @@ function enter(me: Me): void {
   state.me = me;
   const nav: [string, string, Icon][] = [["Home", "/home", "home"], ["Explore", "/explore/recent", "explore"], ["Clips", "/clips", "clips"],
     ["Profile", `/u/${me.handle}`, "profile"], ["Settings", "/settings", "settings"]];
-  const links = nav.map(([label, to, name]) => h("a", { href: `#${to}`, title: label }, icon(name), h("span", null, label)));
+  const links = nav.map(([label, to, name]) => h("a", { href: `#${to}`, title: label, "aria-label": label }, icon(name), h("span", null, label)));
   const main = h("main", { id: "view" });
   app.replaceChildren(h("div", { class: "shell" },
     h("nav", { class: "side", "aria-label": "Main" }, h("a", { class: "brand", href: "#/home", "aria-label": `${APP} home` }, h("i", { class: "mark" }), h("span", null, APP)), links,
-      h("button", { class: "button new", title: "New post", onclick: () => compose() }, icon("compose"), h("span", null, "New post")),
+      h("button", { class: "button new", title: "New post", "aria-label": "New post", onclick: () => compose() }, icon("compose"), h("span", null, "New post")),
       h("a", { class: "account", href: `#/u/${me.handle}`, tabindex: -1, "aria-hidden": "true" }, avatar(me), h("span", null, `@${me.handle}`))),
     main));
   if (me.suspended) app.prepend(h("div", { class: "note", role: "alert" }, "Your account is suspended. You can read, but not post or interact."));

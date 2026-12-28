@@ -266,7 +266,9 @@ fn api_address() -> String {
     let built_in = env!("RIVET_BUILD_API");
     if cfg!(debug_assertions) {
         let local = if cfg!(target_os = "android") { "http://10.0.2.2:8787" } else { "http://127.0.0.1:8787" };
-        return std::env::var("RIVET_API_URL").unwrap_or_else(|_| local.into());
+        // Set while running (desktop) or while building (a phone has no way to).
+        let set = std::env::var("RIVET_API_URL").ok().or_else(|| option_env!("RIVET_API_URL").map(str::to_owned));
+        return set.unwrap_or_else(|| local.into());
     }
     built_in.into()
 }

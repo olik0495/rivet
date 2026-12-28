@@ -31,6 +31,17 @@ export function confirm(title: string, text: string, action: string, run: () => 
   ]);
 }
 
+/** Closes the topmost menu or dialog, for Android's back button. Returns
+ * false when nothing was open. */
+export function closeTop(): boolean {
+  const open = document.querySelector(".menu");
+  if (open) { document.dispatchEvent(new Event("pointerdown")); return true; }
+  const top = [...document.querySelectorAll<HTMLDialogElement>("dialog[open]")].at(-1);
+  if (!top) return false;
+  if (top.dispatchEvent(new Event("cancel", { cancelable: true }))) top.close();
+  return true;
+}
+
 export interface MenuItem { label: string; run: () => void; danger?: boolean }
 
 export function menu(anchor: HTMLElement, items: MenuItem[]): void {

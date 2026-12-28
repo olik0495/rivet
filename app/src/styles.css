@@ -132,7 +132,7 @@ dialog .embed { background: var(--ink); max-height: 240px; overflow: auto; margi
 .setting, .report { padding: 18px; border-bottom: 1px solid var(--line); display: grid; gap: 10px; } .setting p { color: var(--muted); } .report strong { text-transform: capitalize; }
 
 /* Welcome */
-.welcome { flex: 1; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 480px); gap: 48px; align-items: center; align-content: center; max-width: 1060px; margin: 0 auto; padding: calc(24px + var(--top)) calc(24px + var(--right)) calc(24px + var(--bottom)) calc(24px + var(--left)); }
+.welcome { flex: 1; overflow-y: auto; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 480px); grid-auto-rows: max-content; gap: 48px; align-items: center; align-content: center; max-width: 1060px; margin: 0 auto; padding: calc(24px + var(--top)) calc(24px + var(--right)) calc(24px + var(--bottom)) calc(24px + var(--left)); }
 .pitch .mark { width: 72px; height: 72px; } .pitch h1 { font-size: clamp(3rem, 8vw, 5.5rem); margin: 10px 0 6px; } .pitch p { font-size: 1.25rem; color: var(--muted); max-width: 24ch; }
 .plate { background: var(--plate); border: 1px solid var(--line); border-radius: 14px; overflow: hidden; } .plate form, .plate .demo { padding: 20px; } .plate .demo { border-top: 1px solid var(--line); color: var(--muted); }
 .warning { padding: 14px; border-radius: 10px; background: #2c2a1f; display: grid; gap: 6px; } .warning p { font-size: .95rem; color: #e8dcc0; }
@@ -148,9 +148,14 @@ dialog .embed { background: var(--ink); max-height: 240px; overflow: auto; margi
   .side { position: fixed; z-index: 20; inset: auto 0 0; flex-direction: row; justify-content: space-around; gap: 0; padding: 4px calc(4px + var(--right)) calc(4px + var(--bottom)) calc(4px + var(--left)); background: var(--plate); border: 0; border-top: 1px solid var(--line); height: calc(var(--nav) + var(--bottom)); }
   .side > a { flex: 1; justify-content: center; height: 50px; } .side > a[aria-current] { background: none; } .side .brand, .side .account { display: none; }
   .side .new { position: fixed; right: calc(16px + var(--right)); bottom: calc(var(--nav) + var(--bottom) + 16px); width: 56px; height: 56px; margin: 0; box-shadow: 0 6px 18px #0009; }
+  #toasts { bottom: calc(var(--nav) + var(--bottom) + 84px); }
   .page { padding-bottom: calc(var(--nav) + var(--bottom) + 88px); } .post { padding-inline: 14px; } .threaded::after { left: 35px; }
   .clips-page { height: calc(100% - var(--nav) - var(--bottom)); } .stage { aspect-ratio: auto; width: 100%; } .clips-add { right: 10px; background: #060909a6; }
   body:is([data-view=clips], [data-view=clip]) .side .new { display: none; }
   dialog, dialog.wide { width: 100vw; max-width: 100vw; margin: auto 0 0; border-radius: 16px 16px 0 0; border-width: 1px 0 0; max-height: calc(100% - var(--top) - 12px); } .dialog-body { padding-bottom: calc(20px + var(--bottom)); }
+}
+/* A phone on its side: everything in the sidebar has to fit. */
+@media (max-height: 560px) and (min-width: 641px) {
+  .side { gap: 2px; padding-block: calc(6px + var(--top)) calc(6px + var(--bottom)); overflow-y: auto; scrollbar-width: none; } .side .brand, .side .account { display: none; } .side > a { padding-block: 9px; } .side .new { margin: 6px 0; flex: none; }
 }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
