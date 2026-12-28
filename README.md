@@ -33,6 +33,7 @@ A debug app on an emulator reaches `npm run dev:api` at `http://10.0.2.2:8787`. 
 | `npm run test:app` | Two real desktop apps using each other (Windows) |
 | `npm run test:android` | The real Android app on an emulator |
 | `node scripts/test-linux.mjs` | Keyring, H.264 and VP9 playback on Linux; the setup is in `ci.yml` |
+| `RIVET_TEST_API=https://… cargo test -p rivet-e2e --test live -- --ignored` | A deployed server, with two temporary accounts |
 | `npm run check:config` | That names, versions and addresses agree |
 
 ## Settings to fill in
@@ -56,7 +57,7 @@ node -e "process.stdout.write(require('crypto').randomBytes(32).toString('hex'))
 npx wrangler deploy                 # copy the address into rivet.config.json
 ```
 
-Never change `SERVER_SECRET` later: handles of deleted accounts are reserved with it.
+Keep a copy of `SERVER_SECRET`, because Cloudflare won't show it again, and never change it: handles of deleted accounts are reserved with it.
 
 To make yourself a moderator, sign up in the app, then run:
 
@@ -72,13 +73,13 @@ npx wrangler d1 execute rivet --remote --command "UPDATE users SET is_admin = 1 
 
 **Desktop updates.** The key and its password are in `secrets/`, which Git ignores. The release workflow reads them from the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
 
-**Android.** Create a keystore once, using one password for everything:
+**Android.** Create the key once, in your own terminal:
 
 ```sh
-keytool -genkeypair -v -keystore secrets/android.jks -storetype PKCS12 -keyalg RSA -keysize 4096 -validity 10000 -alias rivet
+node scripts/android-key.mjs
 ```
 
-Add these repository secrets: `ANDROID_KEYSTORE_BASE64` (the file, base64 encoded), `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_ALIAS` (`rivet`). Without them, releases are desktop only and show a warning.
+It asks for a password, creates `secrets/android.jks`, and saves `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_ALIAS` as repository secrets. Without them, releases are desktop only and show a warning.
 
 To sign on your own computer, create `app/src-tauri/gen/android/keystore.properties` with `storeFile`, `keyAlias` and `password`, then run `npm run android:release`. Git ignores that file.
 
@@ -103,6 +104,7 @@ Rivet also needs a system keyring, such as GNOME Keyring or KWallet. It won't st
 
 - **A lost key can't be recovered.** Only the encrypted backup brings an account back.
 - **Free plan limits:** 100,000 requests, 5 million database rows read and 100,000 rows written per day. When one runs out, the app shows saved posts and a message until midnight UTC.
+- Most requests take 1 to 7 ms of processing time. The first ones after a quiet period took 11 to 35 ms, above the 10 ms the free plan promises. Cloudflare allowed them when measured in December 2026.
 - **Clips are links** to MP4 or WebM files on other sites. Those sites see viewers' IP addresses, and a clip stops working if its file goes away.
 - Signed reads expire after about a minute, but only logins and changes use a stored single-use code. Storing one for every read would use up the daily write limit.
 - The Windows installer has no paid certificate, so SmartScreen warns about it.

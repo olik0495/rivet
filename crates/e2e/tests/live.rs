@@ -1,0 +1,79 @@
+//! A quick check of a deployed server. It makes two temporary accounts, uses
+//! them, and deletes them again:
+//!   RIVET_TEST_API=https://... cargo test -p rivet-e2e --test live -- --ignored
+#![allow(clippy::unwrap_used)]
+use rivet_client::{ApiClient, Keypair};
+use rivet_types::api::*;
+use serde_json::{Value, json};
+
+struct User {
+    api: ApiClient,
+    key: Keypair,
+    handle: String,
+}
+
+impl User {
+    async fn new(name: &str) -> Self {
+        let origin = std::env::var("RIVET_TEST_API").expect("set RIVET_TEST_API to the server's address");
+        let api = ApiClient::new(&origin, false).unwrap();
+        let handle = format!("{name}_{}", api.now() % 100_000_000);
+        let key = Keypair::generate().unwrap();
+        let new = Signup { handle: handle.clone(), display_name: "Server check".into() };
+        let _: Me = api.call(&key, "POST", "/v1/signup", Some(&new)).await.unwrap();
+        Self { api, key, handle }
+    }
+    async fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
+        self.api.call(&self.key, method, path, body.as_ref()).await.map_err(|e| e.code)
+    }
+    async fn delete(&self) {
+        self.call("DELETE", "/v1/me", Some(json!({ "confirm_handle": self.handle }))).await.unwrap();
+    }
+}
+
+async fn use_it(a: &User, b: &User) -> Result<(), String> {
+    let expect = |ok: bool, what: &str| if ok { Ok(()) } else { Err(what.to_owned()) };
+    a.api.login(&a.key).await.map_err(|e| e.code)?;
+
+    // A copied request works once, a changed or unsigned one never.
+    let body = json!({ "body": "Checking the server" }).to_string().into_bytes();
+    let (now, nonce) = (a.api.now(), ApiClient::nonce().unwrap());
+    let mut answers = Vec::new();
+    for (key, ts) in [(Some(&a.key), now), (Some(&a.key), now), (Some(&a.key), now - 600), (None, now)] {
+        let signed = key.map(|k| (k, ts, nonce.as_str()));
+        answers.push(a.api.send_raw(signed, "POST", "/v1/posts", body.clone()).await.map_err(|e| e.code)?);
+    }
+    let codes: Vec<u16> = answers.iter().map(|r| r.status).collect();
+    expect(codes[0] == 200 && codes[1..].iter().all(|c| (400..500).contains(c)), &format!("replay checks: {codes:?}"))?;
+    let post = answers[0].parse::<FeedItem>().map_err(|e| e.code)?.post.ok_or("no post")?.id;
+
+    let page = |v: Value| v["items"].as_array().map_or(0, Vec::len);
+    b.call("PUT", &format!("/v1/users/{}/follow", a.handle), None).await?;
+    b.call("PUT", &format!("/v1/posts/{post}/like"), None).await?;
+    b.call("PUT", &format!("/v1/posts/{post}/like"), None).await?;
+    b.call("PUT", &format!("/v1/posts/{post}/repost"), None).await?;
+    b.call("POST", "/v1/posts", Some(json!({ "body": "Got it", "reply_to": post }))).await?;
+    let thread = a.api.get::<Thread>(&a.key, &format!("/v1/posts/{post}")).await.map_err(|e| e.code)?;
+    let seen = thread.items.last().and_then(|i| i.post.as_ref()).ok_or("the post is missing")?;
+    expect((seen.likes, seen.reposts, seen.replies) == (1, 1, 1), "the counters are wrong")?;
+    for path in ["/v1/feed/home", "/v1/feed/recent", "/v1/feed/popular", "/v1/feed/clips"] {
+        let items = page(b.call("GET", path, None).await?);
+        expect(items > 0 || path.ends_with("clips") || path.ends_with("popular"), path)?;
+    }
+    let theirs = b.call("DELETE", &format!("/v1/posts/{post}"), None).await;
+    expect(theirs.is_err(), "someone else could delete the post")?;
+    expect(a.call("GET", "/v1/admin/reports", None).await.is_err(), "anyone can read reports")?;
+    expect(b.call("POST", "/v1/posts", Some(json!({ "body": "x".repeat(301) }))).await.is_err(), "too long a post")?;
+    a.call("DELETE", &format!("/v1/posts/{post}"), None).await?;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "uses a deployed server"]
+async fn the_deployed_server_works() {
+    let (a, b) = (User::new("check_a").await, User::new("check_b").await);
+    let result = use_it(&a, &b).await;
+    a.delete().await;
+    b.delete().await;
+    assert_eq!(a.api.login(&a.key).await.unwrap_err().code, "no_account");
+    result.unwrap();
+}

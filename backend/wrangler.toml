@@ -18,12 +18,12 @@ enabled = true
 enabled = true
 invocation_logs = false
 
-# `database_id` only exists after the database is created on Cloudflare. Until
-# then this placeholder is enough for local development. See README.md.
+# Created with `wrangler d1 create rivet`. Not a secret. Use your own database
+# when you run your own server. See README.md.
 [[d1_databases]]
 binding = "DB"
 database_name = "rivet"
-database_id = "00000000-0000-0000-0000-000000000000"
+database_id = "af696421-7ea6-494e-934b-968878b80240"
 migrations_dir = "../migrations"
 
 [[ratelimits]]
