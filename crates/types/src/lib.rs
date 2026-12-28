@@ -1,0 +1,5 @@
+//! Everything the app and the backend must agree on.
+pub mod api;
+pub mod media;
+pub mod signing;
+pub mod validate;

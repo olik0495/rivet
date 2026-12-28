@@ -1,0 +1,237 @@
+//! Who is asking, and did they really sign this exact request?
+use crate::{
+    db::{Db, V},
+    error::{ApiError, Res},
+};
+use ed25519_dalek::{Signature, VerifyingKey};
+use hmac::{Hmac, KeyInit, Mac};
+use rivet_types::signing::{self, HEADER_KEY, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP, NONCE_BYTES};
+use serde::Deserialize;
+use sha2::Sha256;
+use std::cell::RefCell;
+use worker::{D1PreparedStatement, D1Result, Env, Request};
+
+const CHALLENGE_SECONDS: i64 = 120;
+const NONCE_KEEP_SECONDS: i64 = 86_400 + 2 * signing::MAX_CLOCK_SKEW;
+
+pub fn now() -> i64 {
+    (worker::Date::now().as_millis() / 1000) as i64
+}
+
+/// The parts of a request that are covered by its signature.
+pub struct Incoming {
+    pub method: String,
+    pub host: String,
+    pub path: String,
+    pub query: Vec<(String, String)>,
+    path_and_query: String,
+    pub body: Vec<u8>,
+    pub ip: String,
+}
+
+const MAX_BODY: usize = 8 * 1024;
+
+impl Incoming {
+    pub async fn read(req: &mut Request) -> Res<Self> {
+        let url = req.url()?;
+        let host = match (url.host_str(), url.port()) {
+            (Some(h), Some(p)) => format!("{h}:{p}"),
+            (Some(h), None) => h.to_owned(),
+            _ => return Err(ApiError::invalid("Missing host.")),
+        };
+        let declared = req.headers().get("content-length")?.and_then(|n| n.parse::<usize>().ok());
+        if declared.is_some_and(|n| n > MAX_BODY) {
+            return Err(ApiError::new(413, "too_large", "That request is too large."));
+        }
+        let method = req.method().to_string();
+        let body = if method == "GET" { Vec::new() } else { req.bytes().await? };
+        if body.len() > MAX_BODY {
+            return Err(ApiError::new(413, "too_large", "That request is too large."));
+        }
+        let path_and_query = match url.query() {
+            Some(q) => format!("{}?{q}", url.path()),
+            None => url.path().to_owned(),
+        };
+        Ok(Self {
+            method,
+            host,
+            path: url.path().trim_matches('/').to_owned(),
+            query: url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect(),
+            path_and_query,
+            body,
+            ip: req.headers().get("cf-connecting-ip")?.unwrap_or_else(|| "local".into()),
+        })
+    }
+
+    pub fn param(&self, name: &str) -> Option<&str> {
+        self.query.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
+    pub fn cursor(&self) -> Res<Option<i64>> {
+        match self.param("cursor") {
+            None | Some("") => Ok(None),
+            Some(c) => match c.parse::<i64>() {
+                Ok(n) if (0..1 << 53).contains(&n) => Ok(Some(n)),
+                _ => Err(ApiError::invalid("Invalid page cursor.")),
+            },
+        }
+    }
+
+    pub fn json<'a, T: Deserialize<'a>>(&'a self) -> Res<T> {
+        serde_json::from_slice(&self.body).map_err(|_| ApiError::invalid("The request couldn't be read."))
+    }
+}
+
+/// A checked signature, before looking up the account behind it.
+pub struct Signed {
+    pub public_key: String,
+    timestamp: i64,
+    nonce: String,
+}
+
+fn check(public_key: &str, message: &str, signature: &str) -> Res<()> {
+    let bad = || ApiError::unauthorized("The signature isn't valid.");
+    let key = signing::decode::<32>(public_key).ok_or_else(bad)?;
+    let signature = signing::decode::<64>(signature).ok_or_else(bad)?;
+    VerifyingKey::from_bytes(&key)
+        .and_then(|k| k.verify_strict(message.as_bytes(), &Signature::from_bytes(&signature)))
+        .map_err(|_| bad())
+}
+
+pub fn verify_request(req: &Request, incoming: &Incoming) -> Res<Signed> {
+    let header =
+        |name: &str| req.headers().get(name).ok().flatten().ok_or_else(|| ApiError::unauthorized("Please log in."));
+    let public_key = header(HEADER_KEY)?;
+    let nonce = header(HEADER_NONCE)?;
+    let signature = header(HEADER_SIGNATURE)?;
+    let timestamp: i64 = header(HEADER_TIMESTAMP)?.parse().map_err(|_| ApiError::unauthorized("Invalid timestamp."))?;
+    if !signing::timestamp_is_fresh(timestamp, now()) {
+        return Err(ApiError::new(401, "stale", "This request is too old. Check that your device's clock is right."));
+    }
+    if signing::decode::<NONCE_BYTES>(&nonce).is_none() {
+        return Err(ApiError::unauthorized("Invalid request code."));
+    }
+    let message = signing::request_message(
+        &incoming.method,
+        &incoming.host,
+        &incoming.path_and_query,
+        &incoming.body,
+        timestamp,
+        &nonce,
+    );
+    check(&public_key, &message, &signature)?;
+    Ok(Signed { public_key, timestamp, nonce })
+}
+
+#[derive(Deserialize)]
+struct UserRow {
+    id: i64,
+    handle: String,
+    is_admin: i64,
+    status: i64,
+}
+
+/// The logged-in user. Every change they make goes through [`Viewer::commit`].
+pub struct Viewer {
+    pub id: i64,
+    pub handle: String,
+    pub is_admin: bool,
+    pub suspended: bool,
+    code: RefCell<Option<(i64, String)>>,
+}
+
+impl Viewer {
+    async fn load(db: &Db, public_key: &str) -> Res<Self> {
+        let row: Option<UserRow> = db
+            .first("SELECT id, handle, is_admin, status FROM users WHERE public_key = ?1", &[V::S(public_key)])
+            .await?;
+        let row = row.ok_or_else(|| ApiError::new(401, "no_account", "There's no account for this key."))?;
+        Ok(Self {
+            id: row.id,
+            handle: row.handle,
+            is_admin: row.is_admin == 1 && row.status == 0,
+            suspended: row.status != 0,
+            code: RefCell::new(None),
+        })
+    }
+
+    pub async fn from_request(db: &Db, incoming: &Incoming, signed: Signed) -> Res<Self> {
+        let viewer = Self::load(db, &signed.public_key).await?;
+        if incoming.method != "GET" {
+            let leaving = incoming.method == "DELETE" && incoming.path == "v1/me";
+            if viewer.suspended && !leaving {
+                return Err(ApiError::new(403, "suspended", "Your account is suspended."));
+            }
+            viewer.code.replace(Some((signed.timestamp, signed.nonce)));
+        }
+        Ok(viewer)
+    }
+
+    /// Runs a change in one transaction with its single-use code and the write
+    /// limits. A replay or a user over the limit rolls the whole change back.
+    pub async fn commit(&self, db: &Db, changes: Vec<D1PreparedStatement>) -> Res<Vec<D1Result>> {
+        let (ts, nonce) = self.code.take().ok_or_else(|| ApiError::internal("commit called twice, or on a read"))?;
+        let mut all = vec![
+            db.stmt(
+                "DELETE FROM nonces WHERE user_id = ?1 AND ts < ?2",
+                &[V::I(self.id), V::I(now() - NONCE_KEEP_SECONDS)],
+            )?,
+            db.stmt(
+                "INSERT INTO nonces (user_id, ts, nonce) VALUES (?1, ?2, ?3)",
+                &[V::I(self.id), V::I(ts), V::S(&nonce)],
+            )?,
+        ];
+        all.extend(changes);
+        Ok(db.batch(all).await?.split_off(2))
+    }
+
+    /// True when a change was requested but nothing was committed.
+    pub fn has_unused_code(&self) -> bool {
+        self.code.borrow().is_some()
+    }
+
+    pub fn require_admin(&self) -> Res<()> {
+        if self.is_admin { Ok(()) } else { Err(ApiError::forbidden("Only moderators can do that.")) }
+    }
+}
+
+fn mac(env: &Env, purpose: &str, message: &str) -> Res<Hmac<Sha256>> {
+    let secret = env.secret("SERVER_SECRET").map_err(|_| ApiError::internal("SERVER_SECRET is not set"))?.to_string();
+    if secret.len() < 32 {
+        return Err(ApiError::internal("SERVER_SECRET must be at least 32 characters"));
+    }
+    let mut mac = Hmac::<Sha256>::new_from_slice(secret.as_bytes()).map_err(|_| ApiError::internal("hmac key"))?;
+    mac.update(format!("{purpose}\n{message}").as_bytes());
+    Ok(mac)
+}
+
+/// A one-way fingerprint, so raw IP addresses never reach the database.
+pub fn fingerprint(env: &Env, purpose: &str, message: &str) -> Res<String> {
+    Ok(signing::encode(&mac(env, purpose, message)?.finalize().into_bytes()))
+}
+
+/// Challenges are signed instead of stored, so asking for one costs no writes.
+pub fn new_challenge(env: &Env, public_key: &str) -> Res<String> {
+    if signing::decode::<32>(public_key).is_none() {
+        return Err(ApiError::invalid("That isn't a valid public key."));
+    }
+    let expires = worker::Date::now().as_millis() as i64 + CHALLENGE_SECONDS * 1000;
+    let tag = fingerprint(env, "challenge", &format!("{public_key}\n{expires}"))?;
+    Ok(format!("{expires}.{tag}"))
+}
+
+pub async fn login(env: &Env, db: &Db, host: &str, login: &rivet_types::api::Login) -> Res<Viewer> {
+    let bad = || ApiError::new(401, "bad_challenge", "The login expired. Please try again.");
+    let (expires, tag) = login.challenge.split_once('.').ok_or_else(bad)?;
+    let expires_ms: i64 = expires.parse().map_err(|_| bad())?;
+    let tag = signing::decode::<32>(tag).ok_or_else(bad)?;
+    mac(env, "challenge", &format!("{}\n{expires_ms}", login.public_key))?.verify_slice(&tag).map_err(|_| bad())?;
+    if expires_ms / 1000 < now() {
+        return Err(bad());
+    }
+    check(&login.public_key, &signing::login_message(host, &login.challenge), &login.signature)?;
+    let viewer = Viewer::load(db, &login.public_key).await?;
+    viewer.code.replace(Some((expires_ms / 1000, signing::encode(&tag))));
+    viewer.commit(db, vec![]).await?;
+    Ok(viewer)
+}

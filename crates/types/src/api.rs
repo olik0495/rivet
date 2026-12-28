@@ -1,0 +1,228 @@
+//! JSON sent between the app and the backend.
+use serde::{Deserialize, Serialize};
+
+pub const PAGE_SIZE: usize = 20;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UserSummary {
+    pub handle: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Me {
+    pub handle: String,
+    pub display_name: String,
+    pub bio: String,
+    pub is_admin: bool,
+    pub suspended: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Profile {
+    pub handle: String,
+    pub display_name: String,
+    pub bio: String,
+    pub created_at: i64,
+    pub followers: i64,
+    pub following: i64,
+    pub posts: i64,
+    pub is_me: bool,
+    pub viewer_follows: bool,
+    pub follows_viewer: bool,
+    pub viewer_blocks: bool,
+    pub blocks_viewer: bool,
+    pub suspended: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Media {
+    pub url: String,
+    pub poster: Option<String>,
+    pub credit: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Post {
+    pub id: i64,
+    pub author: UserSummary,
+    pub body: String,
+    /// Present on clips, absent on text posts.
+    pub media: Option<Media>,
+    pub created_at: i64,
+    pub reply_to: Option<i64>,
+    pub likes: i64,
+    pub replies: i64,
+    pub reposts: i64,
+    pub quotes: i64,
+    pub liked: bool,
+    pub reposted: bool,
+    /// Present when this post quotes another one.
+    pub quoted: Option<Embed>,
+}
+
+/// The original inside a quote. `post` is empty when it is unavailable.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Embed {
+    pub post: Option<EmbeddedPost>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmbeddedPost {
+    pub id: i64,
+    pub author: UserSummary,
+    pub body: String,
+    pub media: Option<Media>,
+    pub created_at: i64,
+}
+
+/// One entry in a feed. `post` is empty when the original is unavailable.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FeedItem {
+    pub item_id: i64,
+    pub reposted_by: Option<UserSummary>,
+    pub post: Option<Post>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub next: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Thread {
+    /// Oldest first; the last item is the post that was asked for.
+    pub items: Vec<FeedItem>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Signup {
+    pub handle: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChallengeRequest {
+    pub public_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Challenge {
+    pub challenge: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Login {
+    pub public_key: String,
+    pub challenge: String,
+    pub signature: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditProfile {
+    pub display_name: String,
+    pub bio: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewPost {
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub reply_to: Option<i64>,
+    #[serde(default)]
+    pub quote_of: Option<i64>,
+    #[serde(default)]
+    pub media_url: Option<String>,
+    #[serde(default)]
+    pub poster_url: Option<String>,
+    #[serde(default)]
+    pub credit: Option<String>,
+}
+
+/// The state after a like, repost, follow or block.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Toggled {
+    pub active: bool,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportReason {
+    Spam,
+    Harassment,
+    Hate,
+    Violence,
+    Sexual,
+    Illegal,
+    Copyright,
+    Other,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewReport {
+    /// Report either a post or a user.
+    #[serde(default)]
+    pub post_id: Option<i64>,
+    #[serde(default)]
+    pub handle: Option<String>,
+    pub reason: ReportReason,
+    #[serde(default)]
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Report {
+    pub id: i64,
+    pub reason: String,
+    pub detail: String,
+    pub created_at: i64,
+    pub reporter: String,
+    pub subject: String,
+    pub subject_suspended: bool,
+    pub post_id: Option<i64>,
+    pub post_body: Option<String>,
+    pub post_media: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AdminAction {
+    Dismiss,
+    RemovePost,
+    SuspendUser,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolveReport {
+    pub action: AdminAction,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteAccount {
+    /// Must match the account's own handle.
+    pub confirm_handle: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Done {
+    pub ok: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErrorBody {
+    /// Stable, machine-readable. See `backend/src/error.rs`.
+    pub code: String,
+    /// Safe to show to people.
+    pub message: String,
+}

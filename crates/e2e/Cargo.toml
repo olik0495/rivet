@@ -1,0 +1,19 @@
+[package]
+name = "rivet-e2e"
+description = "Tests that run against the real backend, started with `npm run test:api`"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[dev-dependencies]
+rivet-client.workspace = true
+rivet-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros"] }
+
+[lints]
+workspace = true

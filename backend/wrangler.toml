@@ -1,0 +1,24 @@
+name = "rivet-api"
+main = "build/index.js"
+compatibility_date = "2026-12-17"
+workers_dev = true
+
+[build]
+command = "worker-build --release"
+watch_dir = ["src", "../crates/types/src"]
+
+[observability]
+enabled = true
+
+# `database_id` only exists after the database is created on Cloudflare. Until
+# then this placeholder is enough for local development. See README.md.
+[[d1_databases]]
+binding = "DB"
+database_name = "rivet"
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "../migrations"
+
+[[ratelimits]]
+name = "IP_LIMITER"
+namespace_id = "7401"
+simple = { limit = 300, period = 60 }

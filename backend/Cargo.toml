@@ -1,0 +1,21 @@
+[package]
+name = "rivet-backend"
+description = "Rivet API: a Cloudflare Worker with a D1 database"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rivet-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ed25519-dalek.workspace = true
+sha2.workspace = true
+hmac = "0.13"
+worker = { version = "0.10", features = ["d1"] }
+
+[lints]
+workspace = true

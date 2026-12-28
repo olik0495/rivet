@@ -1,0 +1,36 @@
+[workspace]
+resolver = "3"
+members = ["crates/types", "crates/client", "crates/e2e", "backend"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+rivet-types = { path = "crates/types" }
+rivet-client = { path = "crates/client" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+url = "2"
+sha2 = "0.11"
+ed25519-dalek = { version = "3", default-features = false, features = ["fast", "zeroize", "alloc"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "debuginfo"
+panic = "abort"
+
+# Password hashing is unusably slow without optimisation, even in debug builds.
+[profile.dev.package]
+argon2 = { opt-level = 3 }
+blake2 = { opt-level = 3 }
+curve25519-dalek = { opt-level = 3 }

@@ -1,0 +1,25 @@
+[package]
+name = "rivet-client"
+description = "Keys, request signing and API calls for Rivet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rivet-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ed25519-dalek.workspace = true
+argon2 = "0.6.0"
+chacha20poly1305 = "0.11.0"
+getrandom = "0.4.4"
+zeroize = "1.9.2"
+thiserror = "2.0.27"
+tokio = { version = "1.55.1", features = ["rt", "macros", "time"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2", "charset"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+webpki-roots = "1"
+httpdate = "1.0.4"
+
+[lints]
+workspace = true

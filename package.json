@@ -1,0 +1,20 @@
+{
+  "name": "rivet",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "app"
+  ],
+  "scripts": {
+    "dev:api": "node scripts/backend.mjs",
+    "test:api": "node scripts/test-api.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "4.177.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261217.1": true
+  }
+}

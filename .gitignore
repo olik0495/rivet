@@ -1,0 +1,18 @@
+target/
+node_modules/
+dist/
+build/
+.wrangler/
+.dev.vars
+*.log
+# secrets: never commit
+*.key
+*.jks
+*.keystore
+*.p12
+keystore.properties
+.env
+.env.*
+!.env.example
+secrets/
+backend/wrangler.test.toml

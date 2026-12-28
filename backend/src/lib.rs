@@ -1,0 +1,145 @@
+//! Rivet API. Every route is listed in [`route`].
+mod auth;
+mod db;
+mod error;
+mod feeds;
+mod media;
+mod posts;
+mod safety;
+mod users;
+
+use auth::{Incoming, Viewer};
+use db::Db;
+use error::{ApiError, Res};
+use rivet_types::api::{Challenge, ChallengeRequest, Done, Login, ResolveReport};
+use serde::Serialize;
+use worker::{Context, Env, Request, Response, event};
+
+#[event(fetch)]
+async fn fetch(mut req: Request, env: Env, _ctx: Context) -> worker::Result<Response> {
+    let db = Db::new(env.d1("DB")?);
+    let mut response = match route(&mut req, &env, &db).await {
+        Ok(response) => response,
+        Err(error) => error.into_response()?,
+    };
+    let headers = response.headers_mut();
+    headers.set("cache-control", "no-store")?;
+    headers.set("x-content-type-options", "nosniff")?;
+    // Local development and tests use these to watch the free-tier budget.
+    if env.var("SHOW_COSTS").is_ok_and(|v| v.to_string() == "1") {
+        headers.set("x-rows-read", &db.rows_read.get().to_string())?;
+        headers.set("x-rows-written", &db.rows_written.get().to_string())?;
+    }
+    Ok(response)
+}
+
+fn json<T: Serialize>(value: T) -> Res<Response> {
+    Ok(Response::from_json(&value)?)
+}
+
+fn done(_: ()) -> Res<Response> {
+    json(Done { ok: true })
+}
+
+fn id(text: &str) -> Res<i64> {
+    match text.parse::<i64>() {
+        Ok(n) if (1..1 << 53).contains(&n) => Ok(n),
+        _ => Err(ApiError::not_found()),
+    }
+}
+
+async fn route(req: &mut Request, env: &Env, db: &Db) -> Res<Response> {
+    let incoming = Incoming::read(req).await?;
+    let path: Vec<&str> = incoming.path.split('/').collect();
+    let method = incoming.method.as_str();
+
+    if (method, path.as_slice()) == ("GET", &["health"]) {
+        return json(serde_json::json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }));
+    }
+    // A quick, approximate brake per address. The strict limits are in D1.
+    if let Ok(limiter) = env.rate_limiter("IP_LIMITER")
+        && !limiter.limit(incoming.ip.clone()).await?.success
+    {
+        return Err(ApiError::new(429, "rate_limited", "Too many requests. Please slow down for a minute."));
+    }
+
+    // Routes that work without an account.
+    match (method, path.as_slice()) {
+        ("POST", ["v1", "auth", "challenge"]) => {
+            let request: ChallengeRequest = incoming.json()?;
+            return json(Challenge { challenge: auth::new_challenge(env, &request.public_key)? });
+        }
+        ("POST", ["v1", "auth", "login"]) => {
+            let login: Login = incoming.json()?;
+            let viewer = auth::login(env, db, &incoming.host, &login).await?;
+            return json(users::me(db, &viewer).await?);
+        }
+        ("POST", ["v1", "signup"]) => {
+            let signed = auth::verify_request(req, &incoming)?;
+            return json(users::signup(env, db, &incoming, &signed).await?);
+        }
+        _ => {}
+    }
+
+    let signed = auth::verify_request(req, &incoming)?;
+    let me = Viewer::from_request(db, &incoming, signed).await?;
+    let response = signed_in(&incoming, method, &path, db, &me).await?;
+    if me.has_unused_code() {
+        // A successful change must have used up its single-use code.
+        return Err(ApiError::internal("a change skipped commit()"));
+    }
+    Ok(response)
+}
+
+async fn signed_in(incoming: &Incoming, method: &str, path: &[&str], db: &Db, me: &Viewer) -> Res<Response> {
+    let on = method == "PUT";
+    let query = incoming.param("q").unwrap_or_default();
+    match (method, path) {
+        ("GET", ["v1", "me"]) => json(users::me(db, me).await?),
+        ("PUT", ["v1", "me"]) => json(users::edit(db, me, incoming.json()?).await?),
+        ("DELETE", ["v1", "me"]) => done(users::delete(db, me, incoming.json()?).await?),
+        ("GET", ["v1", "blocks"]) => json(users::blocks(db, me, incoming.cursor()?).await?),
+
+        ("GET", ["v1", "feed", "home"]) => json(feeds::home(db, me, incoming.cursor()?).await?),
+        ("GET", ["v1", "feed", "recent"]) => json(feeds::explore_recent(db, me, incoming.cursor()?).await?),
+        ("GET", ["v1", "feed", "popular"]) => json(feeds::explore_popular(db, me, incoming.cursor()?).await?),
+        ("GET", ["v1", "feed", "clips"]) => json(feeds::clips(db, me, incoming.cursor()?).await?),
+
+        ("GET", ["v1", "search", "posts"]) => json(feeds::search(db, me, query, incoming.cursor()?).await?),
+        ("GET", ["v1", "search", "users"]) => json(users::search(db, me, query).await?),
+
+        ("GET", ["v1", "users", handle]) => json(users::profile(db, me, handle).await?.1),
+        ("GET", ["v1", "users", handle, "posts"]) => {
+            let (user, _) = users::profile(db, me, handle).await?;
+            let tab = incoming.param("tab").unwrap_or("posts");
+            json(feeds::profile(db, me, user, tab, incoming.cursor()?).await?)
+        }
+        ("GET", ["v1", "users", handle, "followers"]) => {
+            json(users::list(db, me, handle, users::List::Followers, incoming.cursor()?).await?)
+        }
+        ("GET", ["v1", "users", handle, "following"]) => {
+            json(users::list(db, me, handle, users::List::Following, incoming.cursor()?).await?)
+        }
+        ("PUT" | "DELETE", ["v1", "users", handle, "follow"]) => json(users::follow(db, me, handle, on).await?),
+        ("PUT" | "DELETE", ["v1", "users", handle, "block"]) => json(users::block(db, me, handle, on).await?),
+
+        ("POST", ["v1", "posts"]) => json(posts::create(db, me, incoming.json()?).await?),
+        ("GET", ["v1", "posts", post]) => json(feeds::thread(db, me, id(post)?).await?),
+        ("DELETE", ["v1", "posts", post]) => done(posts::delete(db, me, id(post)?).await?),
+        ("GET", ["v1", "posts", post, "replies"]) => json(feeds::replies(db, me, id(post)?, incoming.cursor()?).await?),
+        ("PUT" | "DELETE", ["v1", "posts", post, "like"]) => json(posts::like(db, me, id(post)?, on).await?),
+        ("PUT" | "DELETE", ["v1", "posts", post, "repost"]) => json(posts::repost(db, me, id(post)?, on).await?),
+
+        ("POST", ["v1", "reports"]) => done(safety::report(db, me, incoming.json()?).await?),
+        ("GET", ["v1", "admin", "reports"]) => json(safety::open_reports(db, me, incoming.cursor()?).await?),
+        ("POST", ["v1", "admin", "reports", report]) => {
+            let ResolveReport { action } = incoming.json()?;
+            done(safety::resolve(db, me, id(report)?, action).await?)
+        }
+        ("DELETE", ["v1", "admin", "posts", post]) => done(safety::remove_post(db, me, id(post)?).await?),
+        ("PUT" | "DELETE", ["v1", "admin", "users", handle, "suspended"]) => {
+            done(safety::set_suspended(db, me, handle, on).await?)
+        }
+        _ => Err(ApiError::not_found()),
+    }
+}
