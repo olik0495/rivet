@@ -3,6 +3,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createInterface } from "node:readline";
 import { dirname, join } from "node:path";
 
 // GitHub's machines are much slower than an ordinary computer.
@@ -44,7 +45,7 @@ export class App {
         WEBVIEW2_USER_DATA_FOLDER: webview, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: flags, ...env },
       stdio: ["ignore", "ignore", "pipe"],
     });
-    this.child.stderr.on("data", (d) => this.errors.push(`${this.name}: ${String(d).trim()}`));
+    createInterface({ input: this.child.stderr }).on("line", (line) => { if (line.trim()) this.errors.push(`${this.name}: ${line.trim()}`); });
     await this.connect(port);
   }
 
@@ -130,6 +131,9 @@ export class App {
   async key(key, code = key, keyCode = 0) {
     for (const type of ["rawKeyDown", "keyUp"]) await this.cdp("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode: keyCode });
   }
+
+  /** Sets the "reduce motion" preference, whatever this computer uses. */
+  calm = (on) => this.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-reduced-motion", value: on ? "reduce" : "no-preference" }] });
 
   /** Follows a link inside the app. */
   go = (path) => this.eval(`const a = document.createElement("a"); a.href = ${JSON.stringify(`#${path}`)}; document.body.append(a); a.click(); a.remove();`);

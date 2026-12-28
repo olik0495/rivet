@@ -137,6 +137,7 @@ try {
   step("repost, undo and quote a text post");
 
   // Clips: post one, and make sure only one ever plays.
+  await a.calm(false);
   await a.go("/clips");
   await a.click(".clips-add, .state .button", "Add");
   await a.fill("dialog input[placeholder*='video.mp4']", "https://www.tiktok.com/@someone/video/123");
@@ -171,6 +172,17 @@ try {
   check(await a.eval("return !document.querySelector('video')"), "tap to pause, sound button, and nothing keeps playing on other screens");
   await a.eval("history.back()");
   await a.until(`${clipsNow}[0]?.playing`, "playing again after going back");
+
+  await a.go("/home");
+  await a.calm(true);
+  await a.go("/clips");
+  await a.until("document.querySelector('video[src]')", "a loaded clip");
+  await new Promise((r) => setTimeout(r, 1500));
+  const waited = await a.eval("return [...document.querySelectorAll('video')].every((v) => v.paused)");
+  await a.click(".clip .clip-tap", "Play");
+  await a.until(`${clipsNow}[0]?.playing`, "the clip to play after a tap", 20000);
+  check(waited, "with reduced motion, clips wait for a tap");
+  await a.calm(false);
 
   // The same repost tools on a clip.
   await b.go("/clips");
