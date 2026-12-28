@@ -1,0 +1,259 @@
+// Opens two real copies of the desktop app and has two people talk.
+//   npm run test:app [-- --shots <folder>] [-- --skip-build]
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { App } from "./app-driver.mjs";
+import { d1, migrate, prepare, run, start } from "./backend.mjs";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+if (process.platform !== "win32") { console.log("This test needs Windows (WebView2)."); process.exit(0); }
+const shots = process.argv.includes("--shots") ? process.argv[process.argv.indexOf("--shots") + 1] : null;
+if (shots) mkdirSync(shots, { recursive: true });
+const shot = async (app, name) => { if (shots) { await new Promise((r) => setTimeout(r, 350)); await app.shot(join(shots, `${name}.png`)); } };
+const state = mkdtempSync(join(tmpdir(), "rivet-app-test-"));
+const port = 8798;
+const api = `http://127.0.0.1:${port}`;
+const exe = join(root, "target", "debug", "rivet.exe");
+const step = (text) => console.log(`  ok  ${text}`);
+const check = (ok, text) => { if (!ok) throw new Error(`Failed: ${text}`); step(text); };
+const suffix = Date.now().toString(36).slice(-5);
+const [uma, theo] = [`uma_${suffix}`, `theo_${suffix}`];
+let backend, a, b, failed = false;
+
+async function signUp(app, handle, name) {
+  await app.fill("input[placeholder=ada_lovelace]", handle);
+  await app.fill("input[placeholder='Ada Lovelace']", name);
+  await app.click(".check input");
+  await app.click("button[type=submit]", "Create account");
+  await app.text("Back up your key");
+}
+
+try {
+  if (!process.argv.includes("--skip-build")) {
+    const built = run(process.execPath, [join(root, "node_modules/@tauri-apps/cli/tauri.js"), "build", "--debug", "--no-bundle"], { cwd: join(root, "app") });
+    if (built.status !== 0) throw new Error("The app doesn't build.");
+  }
+  prepare();
+  migrate(state);
+  d1(state, ["execute", "rivet", "--file", join(root, "scripts", "seed.sql")]);
+  const clip = (n, file) => `(2, 1, 'Test clip ${n}', 'https://test-videos.co.uk/vids/${file}', 'test-videos.co.uk', unixepoch() - ${1000 - n})`;
+  d1(state, ["execute", "rivet", "--command", `INSERT INTO posts (author_id, kind, body, media_url, credit, created_at) VALUES ${[
+    clip(1, "jellyfish/mp4/h264/360/Jellyfish_360_10s_1MB.mp4"), clip(2, "bigbuckbunny/webm/vp9/360/Big_Buck_Bunny_360_10s_1MB.webm"),
+    clip(3, "bigbuckbunny/webm/vp8/360/Big_Buck_Bunny_360_10s_1MB.webm"), clip(4, "jellyfish/webm/vp9/360/Jellyfish_360_10s_1MB.webm"),
+    clip(5, "bigbuckbunny/mp4/h264/360/Big_Buck_Bunny_360_10s_1MB.mp4")]}`]);
+  backend = await start({ state, port, quiet: true });
+  [a, b] = await Promise.all([App.open({ exe, name: "a", port: 9333, api }), App.open({ exe, name: "b", port: 9334, api })]);
+
+  await a.text("Create account");
+  await shot(a, "01-welcome");
+  await Promise.all([signUp(a, uma, "Uma Test"), signUp(b, theo, "Theo Test")]);
+  await shot(a, "02-backup");
+  step("two people signed up");
+
+  await a.fill("dialog input[autocomplete=new-password]", "correct horse battery");
+  await a.fill("dialog .field:nth-of-type(2) input", "correct horse battery");
+  await a.click("dialog button[type=submit]");
+  await a.text("Backup saved");
+  await b.click("dialog button[aria-label=Close]");
+  step("key exported");
+
+  await a.text("It's quiet here");
+  await shot(a, "03-empty-home");
+  await a.click(".prompt");
+  await a.fill("dialog textarea", `Hello from Uma ${suffix} <img src=x onerror=alert(1)> @${theo} https://example.org/page.`);
+  await shot(a, "04-compose");
+  await a.click("dialog button[type=submit]", "Post");
+  await a.text(`Hello from Uma ${suffix}`);
+  check(await a.eval("return document.querySelectorAll('.post img').length === 0 && document.querySelectorAll('.post .body a').length === 2"), "post text is shown as text, links and mentions work");
+
+  await b.go(`/u/${uma}`);
+  await b.click(".profile .button", "Follow");
+  await b.text("Following");
+  await b.click(".act-reply");
+  await b.fill("dialog textarea", "Hi Uma, got it!");
+  await b.click("dialog button[type=submit]", "Reply");
+  await b.text("Reply posted");
+  await a.go(`/u/${theo}`);
+  await a.click(".profile .button", "Follow back");
+  await a.text("Following");
+  await a.go(`/u/${uma}`);
+  await a.until("document.querySelector('.act-reply span')?.textContent === '1'", "one reply on the post");
+  await a.click(".post > .cover");
+  await a.text("Hi Uma, got it!");
+  await shot(a, "05-thread");
+  await a.click(".list .act-reply");
+  await a.fill("dialog textarea", "Great, replies work both ways.");
+  await a.click("dialog button[type=submit]", "Reply");
+  await a.text("Reply posted");
+  step("both accounts follow and reply to each other");
+
+  await b.go("/home");
+  await b.text(`Hello from Uma ${suffix}`);
+  await b.click(".act-like");
+  await b.until("document.querySelector('.act-like[aria-pressed=true] span')?.textContent === '1'", "a like");
+  await shot(b, "06-home");
+  step("home feed and likes");
+
+  await a.go(`/search?q=${theo.slice(0, 7)}`);
+  await a.text(`@${theo}`);
+  await a.go(`/search?q=${suffix}`);
+  await a.text(`Hello from Uma ${suffix}`);
+  await shot(a, "07-search");
+  step("search finds people and posts");
+
+  await a.go(`/u/${uma}`);
+  await a.click(".profile .button", "Edit profile");
+  await a.fill("dialog textarea", "Testing Rivet.");
+  await a.click("dialog button[type=submit]", "Save");
+  await a.text("Testing Rivet.");
+  await shot(a, "08-profile");
+  step("profile edited");
+
+  // Reposts and quotes, for text.
+  await b.go(`/u/${uma}`);
+  await b.click(".act-repost");
+  await b.click(".menu button", "Repost");
+  await b.text("Reposted.");
+  await b.go(`/u/${theo}`);
+  await b.text(`Reposted by @${theo}`);
+  await b.click(".act-repost");
+  await b.click(".menu button", "Undo repost");
+  await b.text("Repost removed.");
+  await b.go(`/u/${theo}/replies`);
+  await b.go(`/u/${theo}`);
+  await b.text("No posts yet");
+  await b.go(`/u/${uma}`);
+  await b.click(".act-repost");
+  await b.click(".menu button", "Quote");
+  await b.fill("dialog textarea", "Quoting this.");
+  await b.click("dialog button[type=submit]", "Post");
+  await b.text("Posted.");
+  await a.go("/home");
+  await a.until("[...document.querySelectorAll('.post')].some((p) => p.innerText.includes('Quoting this.') && p.querySelector('.embed')?.innerText.includes('Hello from Uma'))", "the quote with its card");
+  await shot(a, "12-quote");
+  step("repost, undo and quote a text post");
+
+  // Clips: post one, and make sure only one ever plays.
+  await a.go("/clips");
+  await a.click(".clips-add, .state .button", "Add");
+  await a.fill("dialog input[placeholder*='video.mp4']", "https://www.tiktok.com/@someone/video/123");
+  await a.click("dialog button[type=submit]", "Post");
+  await a.text("That's a link to a web page, not a video file");
+  await a.fill("dialog input[placeholder*='video.mp4']", "https://test-videos.co.uk/bigbuckbunny/missing.mp4");
+  await a.click("dialog button[type=submit]", "Post");
+  await a.text("That video couldn't be reached");
+  await a.fill("dialog textarea", `Clip by Uma ${suffix}`);
+  await a.fill("dialog input[placeholder*='video.mp4']", "https://test-videos.co.uk/vids/sintel/mp4/h264/360/Sintel_360_10s_1MB.mp4");
+  await a.fill("dialog input[placeholder*='Who made it']", "Sintel, Blender Foundation, CC BY 3.0");
+  await a.click("dialog button[type=submit]", "Post");
+  await a.text("Posted.", 20000);
+  step("web pages and dead links are refused, a direct MP4 is accepted");
+  const clipsNow = "[...document.querySelectorAll('video')].map((v) => ({ playing: !v.paused && v.currentTime > 0, loaded: v.hasAttribute('src'), muted: v.muted, loop: v.loop }))";
+  const only = (n) => `(() => { const v = ${clipsNow}; return v.length >= 6 && v.every((x, i) => x.playing === (i === ${n})) && v.filter((x) => x.loaded).length <= 3 })()`;
+  await a.until(`${clipsNow}[0]?.playing`, "the first clip to play", 20000);
+  for (let n = 0; n < 5; n++) {
+    await a.until(only(n), `only clip ${n + 1} playing, at most three loaded: ${JSON.stringify(await a.eval(`return ${clipsNow}`))}`, 20000);
+    if (n === 0) await shot(a, "13-clip");
+    if (n < 4) await a.key("ArrowDown", "ArrowDown", 40);
+  }
+  for (let n = 3; n >= 0; n--) { await a.key("ArrowUp", "ArrowUp", 38); await a.until(only(n), `clip ${n + 1} again`, 20000); }
+  check(await a.eval(`return ${clipsNow}.every((v) => v.loop && v.muted)`), "only one clip plays at a time, distant ones unload, clips loop and start muted");
+  await a.click(".clip .clip-tap", "Pause");
+  await a.until("document.querySelector('.clip').classList.contains('paused')", "pause on tap");
+  await a.click(".clip .clip-tap", "Play");
+  await a.click(".clip .sound");
+  await a.until("[...document.querySelectorAll('video')].every((v) => !v.muted)", "sound on");
+  await a.click(".clip .sound");
+  await a.go("/home");
+  check(await a.eval("return !document.querySelector('video')"), "tap to pause, sound button, and nothing keeps playing on other screens");
+  await a.eval("history.back()");
+  await a.until(`${clipsNow}[0]?.playing`, "playing again after going back");
+
+  // The same repost tools on a clip.
+  await b.go("/clips");
+  await b.until("document.querySelector('.clip')?.innerText.includes('Clip by Uma')", "Uma's clip");
+  await b.click(".clip .act-like");
+  await b.until("document.querySelector('.clip .act-like[aria-pressed=true]')", "like on a clip");
+  await b.click(".clip .act-repost");
+  await b.click(".menu button", "Repost");
+  await b.text("Reposted.");
+  await b.click(".clip .act-repost");
+  await b.click(".menu button", "Quote");
+  await b.fill("dialog textarea", "What a scene.");
+  await b.click("dialog button[type=submit]", "Post");
+  await b.text("Posted.");
+  await b.go(`/u/${theo}`);
+  await b.until("document.querySelectorAll('.post .clip-card').length === 2 && document.body.innerText.includes('Reposted by @')", "the repost and the quote of the clip");
+  await shot(b, "14-clip-repost");
+  await a.go(`/u/${uma}/clips`);
+  await a.click(".act-more");
+  await a.click(".menu button", "Delete");
+  await a.click("dialog .danger", "Delete");
+  await a.text("This post is unavailable.");
+  await b.go("/explore/recent");
+  await b.go(`/u/${theo}`);
+  await b.until("document.querySelectorAll('.post .unavailable').length === 2", "both show the original as unavailable");
+  await shot(b, "15-unavailable");
+  step("repost and quote a clip; deleting it shows 'unavailable' in both");
+
+  // The key survives a restart, and the last feed is readable without a server.
+  await b.stop();
+  await b.launch();
+  await b.text(`Hello from Uma ${suffix}`);
+  step("still logged in after a restart");
+  backend.child.kill();
+  await new Promise((r) => setTimeout(r, 1500));
+  await b.go("/home");
+  await b.text("Showing what was saved");
+  await shot(b, "09-offline");
+  await b.go("/explore/popular");
+  await b.text("You're offline");
+  step("offline shows saved posts, or a clear message");
+  backend = await start({ state, port, quiet: true });
+  await b.click(".state .button", "Try again");
+  await b.until("document.querySelector('.post')", "posts after reconnecting");
+  step("recovers when the server is back");
+
+  // Move Uma's account to the second device with the backup file.
+  await b.go("/settings");
+  await b.click(".setting .button", "Log out");
+  await b.text("this account will be lost for good");
+  await b.click("dialog .danger", "Log out");
+  await b.click("[role=tab]", "I have an account");
+  b.backup = a.backup;
+  await b.eval(`document.querySelector("form textarea").value = ${JSON.stringify((await import("node:fs")).readFileSync(a.backup, "utf8"))}`);
+  await b.fill("input[type=password]", "wrong passphrase");
+  await b.click("button[type=submit]", "Log in");
+  await b.text("Wrong passphrase");
+  await b.fill("input[type=password]", "correct horse battery");
+  await b.click("button[type=submit]", "Log in");
+  await b.text(`@${uma}`);
+  step("the backup logs in on another device, a wrong passphrase doesn't");
+
+  for (const extra of (process.env.RIVET_EXTRA_STEPS ?? "").split(",").filter(Boolean)) await (await import(extra)).default({ a, b, api, step, check, shot, uma, theo, suffix });
+
+  if (shots) {
+    await a.size(390, 800, true);
+    await a.go("/explore/recent"); await a.until("document.querySelector('.post')"); await shot(a, "10-mobile-explore");
+    await a.go("/clips"); await a.until(`${clipsNow}[0]?.playing`, "mobile clip", 20000); await shot(a, "16-mobile-clip");
+    await a.go("/settings"); await shot(a, "11-mobile-settings");
+  }
+  // Leave nothing in this computer's keychain.
+  for (const app of [a, b]) { await app.go("/settings"); await app.click(".setting .button", "Log out"); await app.click("dialog .danger", "Log out"); await app.text("Create account"); }
+  step("logged out, keys removed from the keychain");
+  const errors = [...a.errors, ...b.errors].filter((e) => !/ERR_CONNECTION_REFUSED|update check/.test(e));
+  if (errors.length) throw new Error(`The app logged errors:\n${errors.join("\n")}`);
+  console.log("\nAll desktop checks passed.");
+} catch (error) {
+  failed = true;
+  console.error(`\n${error.message}`);
+  for (const app of [a, b]) if (app?.errors.length) console.error(app.errors.slice(-8).join("\n"));
+} finally {
+  await Promise.allSettled([a?.close(), b?.close()]);
+  backend?.child.kill();
+  await new Promise((r) => setTimeout(r, 500));
+  try { rmSync(state, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch { /* in the temp folder */ }
+}
+process.exit(failed ? 1 : 0);

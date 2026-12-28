@@ -1,0 +1,121 @@
+// Drives the real desktop app through WebView2's debugging port. Windows only.
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export class App {
+  static async open({ exe, name, port, api, env = {} }) {
+    const app = new App();
+    app.name = name;
+    app.folder = mkdtempSync(join(tmpdir(), `rivet-app-${name}-`));
+    app.backup = join(app.folder, "backup.json");
+    app.options = { exe, port, api, env };
+    app.errors = [];
+    await app.launch();
+    return app;
+  }
+
+  async launch() {
+    const { exe, port, api, env } = this.options;
+    this.child = spawn(exe, [], {
+      env: { ...process.env, RIVET_API_URL: api, RIVET_PROFILE: `-test-${this.name}`, RIVET_TEST_BACKUP: this.backup,
+        WEBVIEW2_USER_DATA_FOLDER: join(this.folder, "webview"), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --autoplay-policy=no-user-gesture-required`, ...env },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    this.child.stderr.on("data", (d) => this.errors.push(`${this.name}: ${String(d).trim()}`));
+    let target;
+    for (let i = 0; i < 100 && !target; i++) {
+      await sleep(200);
+      if (this.child.exitCode !== null) throw new Error(`${this.name} exited early: ${this.errors.join("\n")}`);
+      const pages = await fetch(`http://127.0.0.1:${port}/json`).then((r) => r.json(), () => []);
+      target = pages.find((p) => p.type === "page" && !p.url.startsWith("about:"));
+    }
+    if (!target) throw new Error(`${this.name}: no window appeared`);
+    this.socket = new WebSocket(target.webSocketDebuggerUrl);
+    this.waiting = new Map();
+    this.next = 0;
+    this.socket.onmessage = ({ data }) => {
+      const m = JSON.parse(data);
+      if (m.id) { this.waiting.get(m.id)?.(m); this.waiting.delete(m.id); }
+      if (m.method === "Runtime.exceptionThrown") this.errors.push(`${this.name}: ${m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text}`);
+      if (m.method === "Log.entryAdded" && m.params.entry.level === "error") this.errors.push(`${this.name}: ${m.params.entry.text} ${m.params.entry.url ?? ""}`);
+    };
+    await new Promise((r) => (this.socket.onopen = r));
+    await this.cdp("Runtime.enable");
+    await this.cdp("Log.enable");
+    await this.cdp("Page.enable");
+  }
+
+  cdp(method, params = {}) {
+    const id = ++this.next;
+    return new Promise((resolve, reject) => {
+      this.waiting.set(id, (m) => (m.error ? reject(new Error(`${method}: ${m.error.message}`)) : resolve(m.result)));
+      this.socket.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async eval(code) {
+    const { result, exceptionDetails } = await this.cdp("Runtime.evaluate", { expression: `(async () => { ${code} })()`, awaitPromise: true, returnByValue: true, userGesture: true });
+    if (exceptionDetails) throw new Error(`${this.name}: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
+    return result.value;
+  }
+
+  /** Waits until the expression is truthy and returns it. */
+  async until(expression, what = expression, timeout = 10000) {
+    for (const end = Date.now() + timeout; ; await sleep(80)) {
+      const value = await this.eval(`return ${expression}`).catch(() => null);
+      if (value) return value;
+      if (Date.now() > end) {
+        await this.shot(join(tmpdir(), `rivet-failed-${this.name}.png`)).catch(() => {});
+        throw new Error(`${this.name}: timed out waiting for ${what}\n${await this.eval("return document.body.innerText.slice(0, 1500)").catch(() => "")}`);
+      }
+    }
+  }
+
+  text = (needle, timeout) => this.until(`document.body.innerText.includes(${JSON.stringify(needle)})`, `text "${needle}"`, timeout);
+  gone = (needle) => this.until(`!document.body.innerText.includes(${JSON.stringify(needle)})`, `"${needle}" to go away`);
+
+  /** A real mouse click in the middle of the element. */
+  async click(selector, text = "") {
+    const find = `[...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => e.checkVisibility() && (e.innerText || e.getAttribute("aria-label") || "").includes(${JSON.stringify(text)}) && !e.disabled)`;
+    await this.until(find + " && true", `${selector} "${text}"`);
+    const { x, y } = await this.eval(`const e = ${find}; e.scrollIntoView({ block: "center" }); const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }`);
+    for (const type of ["mousePressed", "mouseReleased"]) await this.cdp("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+  }
+
+  async fill(selector, value) {
+    await this.until(`!!document.querySelector(${JSON.stringify(selector)})`, selector);
+    await this.eval(`const e = document.querySelector(${JSON.stringify(selector)}); e.focus(); e.select?.();`);
+    await this.cdp("Input.insertText", { text: value });
+  }
+
+  async key(key, code = key, keyCode = 0) {
+    for (const type of ["rawKeyDown", "keyUp"]) await this.cdp("Input.dispatchKeyEvent", { type, key, code, windowsVirtualKeyCode: keyCode });
+  }
+
+  /** Follows a link inside the app. */
+  go = (path) => this.eval(`const a = document.createElement("a"); a.href = ${JSON.stringify(`#${path}`)}; document.body.append(a); a.click(); a.remove();`);
+
+  async size(width, height, mobile = false) {
+    await this.cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile });
+  }
+
+  async shot(file) {
+    const { data } = await this.cdp("Page.captureScreenshot", { format: "png" });
+    writeFileSync(file, Buffer.from(data, "base64"));
+  }
+
+  async stop() {
+    this.socket?.close();
+    if (this.child.exitCode === null) { const gone = new Promise((r) => this.child.once("exit", r)); this.child.kill(); await gone; }
+    await sleep(600);
+  }
+
+  async close() {
+    await this.stop();
+    try { rmSync(this.folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); } catch { /* still locked; it's in the temp folder */ }
+  }
+}

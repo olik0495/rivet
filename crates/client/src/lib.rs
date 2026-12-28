@@ -3,5 +3,5 @@ mod api;
 pub mod keyfile;
 mod keys;
 
-pub use api::{ApiClient, ClientError, Reply};
+pub use api::{ApiClient, ClientError, Reply, http_builder};
 pub use keys::Keypair;

@@ -1,0 +1,134 @@
+//! Everything the interface may ask the server for. The web side names an
+//! operation; only this file decides which address that becomes.
+use rivet_types::api::{AdminAction, EditProfile, NewPost, NewReport, ResolveReport};
+use serde::Deserialize;
+use serde_json::Value;
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tab {
+    Posts,
+    Replies,
+    Clips,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Read {
+    Home { cursor: Option<i64> },
+    Recent { cursor: Option<i64> },
+    Popular { cursor: Option<i64> },
+    Clips { cursor: Option<i64> },
+    Thread { id: i64 },
+    Replies { id: i64, cursor: Option<i64> },
+    Profile { handle: String },
+    ProfilePosts { handle: String, tab: Tab, cursor: Option<i64> },
+    Followers { handle: String, cursor: Option<i64> },
+    Following { handle: String, cursor: Option<i64> },
+    SearchPosts { q: String, cursor: Option<i64> },
+    SearchUsers { q: String },
+    Blocks { cursor: Option<i64> },
+    Reports { cursor: Option<i64> },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Write {
+    Post { post: NewPost },
+    DeletePost { id: i64 },
+    Like { id: i64, on: bool },
+    Repost { id: i64, on: bool },
+    Follow { handle: String, on: bool },
+    Block { handle: String, on: bool },
+    EditProfile { profile: EditProfile },
+    Report { report: NewReport },
+    ResolveReport { id: i64, action: AdminAction },
+    RemovePost { id: i64 },
+    Suspend { handle: String, on: bool },
+}
+
+fn encode(text: &str) -> String {
+    url::form_urlencoded::byte_serialize(text.as_bytes()).collect()
+}
+
+/// A handle as a single, safe path segment.
+fn seg(handle: &str) -> String {
+    handle.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '_').take(20).collect()
+}
+
+fn page(path: String, cursor: Option<i64>) -> String {
+    match cursor {
+        Some(c) => format!("{path}{}cursor={c}", if path.contains('?') { '&' } else { '?' }),
+        None => path,
+    }
+}
+
+impl Read {
+    pub fn path(&self) -> String {
+        match self {
+            Read::Home { cursor } => page("/v1/feed/home".into(), *cursor),
+            Read::Recent { cursor } => page("/v1/feed/recent".into(), *cursor),
+            Read::Popular { cursor } => page("/v1/feed/popular".into(), *cursor),
+            Read::Clips { cursor } => page("/v1/feed/clips".into(), *cursor),
+            Read::Thread { id } => format!("/v1/posts/{id}"),
+            Read::Replies { id, cursor } => page(format!("/v1/posts/{id}/replies"), *cursor),
+            Read::Profile { handle } => format!("/v1/users/{}", seg(handle)),
+            Read::ProfilePosts { handle, tab, cursor } => {
+                let tab = match tab {
+                    Tab::Posts => "posts",
+                    Tab::Replies => "replies",
+                    Tab::Clips => "clips",
+                };
+                page(format!("/v1/users/{}/posts?tab={tab}", seg(handle)), *cursor)
+            }
+            Read::Followers { handle, cursor } => page(format!("/v1/users/{}/followers", seg(handle)), *cursor),
+            Read::Following { handle, cursor } => page(format!("/v1/users/{}/following", seg(handle)), *cursor),
+            Read::SearchPosts { q, cursor } => page(format!("/v1/search/posts?q={}", encode(q)), *cursor),
+            Read::SearchUsers { q } => format!("/v1/search/users?q={}", encode(q)),
+            Read::Blocks { cursor } => page("/v1/blocks".into(), *cursor),
+            Read::Reports { cursor } => page("/v1/admin/reports".into(), *cursor),
+        }
+    }
+
+    /// Only first pages are saved, and never moderation data.
+    pub fn is_cacheable(&self) -> bool {
+        !self.path().contains("cursor=") && !matches!(self, Read::Reports { .. })
+    }
+}
+
+impl Write {
+    pub fn parts(&self) -> Result<(&'static str, String, Option<Value>), serde_json::Error> {
+        let toggle = |on: bool| if on { "PUT" } else { "DELETE" };
+        Ok(match self {
+            Write::Post { post } => ("POST", "/v1/posts".into(), Some(serde_json::to_value(post)?)),
+            Write::DeletePost { id } => ("DELETE", format!("/v1/posts/{id}"), None),
+            Write::Like { id, on } => (toggle(*on), format!("/v1/posts/{id}/like"), None),
+            Write::Repost { id, on } => (toggle(*on), format!("/v1/posts/{id}/repost"), None),
+            Write::Follow { handle, on } => (toggle(*on), format!("/v1/users/{}/follow", seg(handle)), None),
+            Write::Block { handle, on } => (toggle(*on), format!("/v1/users/{}/block", seg(handle)), None),
+            Write::EditProfile { profile } => ("PUT", "/v1/me".into(), Some(serde_json::to_value(profile)?)),
+            Write::Report { report } => ("POST", "/v1/reports".into(), Some(serde_json::to_value(report)?)),
+            Write::ResolveReport { id, action } => (
+                "POST",
+                format!("/v1/admin/reports/{id}"),
+                Some(serde_json::to_value(ResolveReport { action: *action })?),
+            ),
+            Write::RemovePost { id } => ("DELETE", format!("/v1/admin/posts/{id}"), None),
+            Write::Suspend { handle, on } => (toggle(*on), format!("/v1/admin/users/{}/suspended", seg(handle)), None),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths_cannot_be_escaped() {
+        let read = Read::ProfilePosts { handle: "../../admin?x=".into(), tab: Tab::Clips, cursor: Some(5) };
+        assert_eq!(read.path(), "/v1/users/adminx/posts?tab=clips&cursor=5");
+        assert_eq!(Read::SearchPosts { q: "a&b=c d".into(), cursor: None }.path(), "/v1/search/posts?q=a%26b%3Dc+d");
+        assert!(!Read::Home { cursor: Some(1) }.is_cacheable());
+        assert!(Read::Home { cursor: None }.is_cacheable());
+    }
+}

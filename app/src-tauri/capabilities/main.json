@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "The interface may only call Rivet's own commands; it gets no plugin or system access.",
+  "windows": ["main"],
+  "permissions": []
+}

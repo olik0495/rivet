@@ -1,0 +1,222 @@
+import { asError, read } from "../api";
+import { compose } from "../dialogs";
+import { h, icon } from "../dom";
+import { avatar, external, number, rich, time } from "../format";
+import { empty, failure, skeleton, staleNote } from "../list";
+import { moreMenu, onCopies, repostMenu, toggle, unavailable } from "../post";
+import { back, go, type View } from "../router";
+import type { AppError, FeedItem, Page, Post } from "../types";
+
+/** How many clips on each side of the visible one keep their video loaded. */
+const NEAR = 1;
+const calm = matchMedia("(prefers-reduced-motion: reduce)");
+
+interface Clip {
+  el: HTMLElement;
+  /** `distance` from the clip on screen: 0 plays, others wait or unload. */
+  place(distance: number): void;
+  toggle(): void;
+  setMuted(): void;
+  like(): void;
+}
+
+// Browsers only allow sound after a tap, so every session starts muted.
+let muted = true;
+
+/** `start` opens one clip first and carries on with older ones. */
+export function clips(start?: number): View {
+  const feed = h("div", { class: "clips", tabindex: 0, "aria-label": "Clips. Use the arrow keys to move, space to pause, M for sound." });
+  const list: Clip[] = [];
+  let active = -1;
+  let cursor: number | null = start ?? null;
+  let more = true;
+  let loading = false;
+  let onScreen = true;
+
+  const seen = new IntersectionObserver((entries) => {
+    for (const entry of entries)
+      if (entry.isIntersecting && entry.intersectionRatio >= 0.6) activate(list.findIndex((c) => c.el === entry.target));
+  }, { root: feed, threshold: [0.6] });
+
+  function activate(index: number): void {
+    if (index < 0) return;
+    active = index;
+    arrange();
+    if (more && index >= list.length - 4) void load();
+  }
+  function arrange(): void {
+    list.forEach((clip, i) => clip.place(onScreen ? i - active : Infinity));
+  }
+  function add(item: FeedItem): void {
+    if (!item.post?.media || list.some((c) => c.el.dataset.post === String(item.post!.id))) return;
+    const clip = drawClip(item.post, () => list.forEach((c) => c.setMuted()), () => move(1));
+    list.push(clip);
+    feed.insertBefore(clip.el, foot);
+    seen.observe(clip.el);
+  }
+  const foot = h("div", { class: "clips-foot" });
+  feed.append(foot);
+
+  async function load(): Promise<void> {
+    if (loading) return;
+    loading = true;
+    if (!list.length) foot.replaceChildren(skeleton(1));
+    try {
+      if (start && !list.length) {
+        const one = await read<{ items: FeedItem[] }>({ kind: "thread", id: start });
+        const item = one.data.items.at(-1);
+        if (item?.post?.media) add(item); else foot.replaceChildren(unavailable());
+      }
+      const loaded = await read<Page<FeedItem>>({ kind: "clips", cursor });
+      loaded.data.items.forEach(add);
+      cursor = loaded.data.next;
+      more = cursor !== null && !loaded.stale;
+      foot.replaceChildren();
+      const note = staleNote(loaded, () => { more = true; cursor = start ?? null; void load(); });
+      if (note) foot.append(note);
+      if (!list.length) foot.append(empty("No clips yet", "Share a direct link to a vertical MP4 or WebM video to start.",
+        h("button", { class: "button", onclick: () => compose({ clip: true }) }, "Add a clip")));
+    } catch (e) {
+      foot.replaceChildren(failure(asError(e) as AppError, () => void load()));
+      more = false;
+    } finally {
+      loading = false;
+      foot.classList.toggle("full", !!foot.firstChild);
+    }
+    if (active < 0 && list.length) activate(0);
+  }
+
+  function move(by: number): void {
+    const next = list[active + by]?.el ?? (by > 0 && foot.firstChild ? foot : null);
+    next?.scrollIntoView({ behavior: calm.matches ? "auto" : "smooth" });
+  }
+  function keys(e: KeyboardEvent): void {
+    const target = e.target as HTMLElement;
+    if (e.ctrlKey || e.metaKey || e.altKey || target.closest("input, textarea, dialog, .menu")) return;
+    const clip = list[active];
+    const key = e.key.toLowerCase();
+    if (key === "arrowdown" || key === "j") move(1);
+    else if (key === "arrowup" || key === "k") move(-1);
+    else if (key === " " && !target.closest("button, a")) clip?.toggle();
+    else if (key === "m") { muted = !muted; list.forEach((c) => c.setMuted()); }
+    else if (key === "l") clip?.like();
+    else return;
+    e.preventDefault();
+  }
+  const added = (e: Event) => { if ((e as CustomEvent<FeedItem>).detail.post?.media) go("/clips"); };
+  const hidden = () => { onScreen = !document.hidden; arrange(); };
+  const enter = () => {
+    onScreen = true;
+    document.addEventListener("keydown", keys);
+    document.addEventListener("visibilitychange", hidden);
+    document.addEventListener("rivet:posted", added);
+    if (active >= 0) { list[active]!.el.scrollIntoView(); arrange(); }
+  };
+  enter();
+  void load();
+  const node = h("div", { class: "clips-page" }, h("h1", { class: "sr" }, "Clips"),
+    start ? h("button", { class: "round clips-back", "aria-label": "Back", onclick: back }, icon("back")) : null,
+    h("button", { class: "button quiet clips-add", onclick: () => compose({ clip: true }) }, icon("compose"), "Add clip"), feed);
+  return {
+    title: "Clips", node, enter,
+    leave: () => {
+      onScreen = false;
+      arrange();
+      document.removeEventListener("keydown", keys);
+      document.removeEventListener("visibilitychange", hidden);
+      document.removeEventListener("rivet:posted", added);
+    },
+  };
+}
+
+function drawClip(post: Post, mutedChanged: () => void, next: () => void): Clip {
+  const media = post.media!;
+  const video = h("video", { loop: true, playsInline: true, muted: true, preload: "auto", tabindex: -1, disablepictureinpicture: true, "aria-label": `Clip by ${post.author.display_name}` });
+  if (media.poster) video.poster = media.poster;
+  const progress = h("i", { class: "progress" });
+  const problem = h("div", { class: "clip-problem", hidden: true });
+  const tap = h("button", { class: "clip-tap", onclick: () => flip() }, icon("play"));
+  const actions = h("div", { class: "clip-actions" });
+  const sound = h("button", { class: "sound", onclick: () => { muted = !muted; mutedChanged(); } });
+  const el = h("section", { class: "clip", "data-post": post.id, "data-author": post.author.handle },
+    h("div", { class: "stage" }, video, tap, problem,
+      h("div", { class: "clip-info" },
+        h("div", { class: "row" }, avatar(post.author), h("div", { class: "byline" }, h("a", { class: "name", href: `#/u/${post.author.handle}` }, post.author.display_name), time(post.created_at))),
+        post.body ? h("p", { class: "body" }, rich(post.body)) : null, sound),
+      progress, actions));
+  let state: "far" | "near" | "active" = "far";
+  let held = false; // paused by the user
+
+  const button = (name: "like" | "reply" | "repost" | "more", label: string, count: number, run: (b: HTMLElement) => void, on?: boolean) => {
+    const b = h("button", { class: `act-${name}`, "aria-label": count ? `${label}, ${count}` : label, title: label, onclick: () => run(b) }, icon(name), h("span", null, count ? number(count) : ""));
+    if (on !== undefined) b.setAttribute("aria-pressed", String(on));
+    return b;
+  };
+  const draw = () => {
+    const at = [...actions.children].indexOf(document.activeElement!);
+    actions.replaceChildren(
+      button("like", "Like", post.likes, () => void toggle(post, "like"), post.liked),
+      button("reply", "Replies", post.replies, () => go(`/p/${post.id}`)),
+      button("repost", "Repost", post.reposts + post.quotes, (b) => repostMenu(b, post), post.reposted),
+      button("more", "More", 0, (b) => moreMenu(b, post)));
+    if (at >= 0) (actions.children[at] as HTMLElement).focus();
+  };
+  draw();
+  onCopies(post, el, draw);
+
+  const showPlaying = () => {
+    const playing = !video.paused;
+    el.classList.toggle("paused", !playing);
+    tap.setAttribute("aria-label", playing ? "Pause" : "Play");
+  };
+  const play = () => video.play().catch((e: DOMException) => {
+    // AbortError only means we moved on before it started.
+    if (e.name === "NotAllowedError" && !video.muted) { muted = true; mutedChanged(); void video.play().catch(showPlaying); }
+  }).then(showPlaying);
+  const flip = () => { if (video.paused) { held = false; void play(); } else { held = true; video.pause(); } };
+  const setMuted = () => {
+    video.muted = muted;
+    sound.setAttribute("aria-label", muted ? "Turn sound on" : "Turn sound off");
+    sound.replaceChildren(icon(muted ? "muted" : "sound"), h("span", null, media.credit ?? `Original sound by @${post.author.handle}`));
+  };
+  setMuted();
+  showPlaying();
+  video.addEventListener("play", showPlaying);
+  video.addEventListener("pause", showPlaying);
+  for (const [event, on] of [["waiting", true], ["playing", false], ["canplay", false], ["error", false]] as const)
+    video.addEventListener(event, () => el.classList.toggle("buffering", on && state === "active"));
+  video.addEventListener("timeupdate", () => { progress.style.transform = `scaleX(${video.duration ? video.currentTime / video.duration : 0})`; });
+  video.addEventListener("error", () => {
+    if (!video.hasAttribute("src")) return; // unloading, not a failure
+    const missing = video.error?.code === MediaError.MEDIA_ERR_DECODE || video.error?.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED;
+    problem.replaceChildren(h("strong", null, "This video won't play"),
+      h("p", null, missing ? "The file may be gone, or this device can't play its format." : "The site hosting it can't be reached."),
+      h("button", { class: "button quiet", onclick: () => { problem.hidden = true; video.load(); void play(); } }, "Try again"),
+      h("button", { class: "button quiet", onclick: () => external(media.url) }, "Open in browser"),
+      h("button", { class: "link", onclick: next }, "Next clip"));
+    problem.hidden = false;
+  });
+
+  return {
+    el, setMuted, toggle: flip, like: () => void toggle(post, "like"),
+    place(distance) {
+      const now = distance === 0 ? "active" : Math.abs(distance) <= NEAR ? "near" : "far";
+      if (now === state) return;
+      state = now;
+      if (now === "far") {
+        // Dropping the address frees the download and the decoder.
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+        problem.hidden = true;
+      } else if (!video.hasAttribute("src")) video.src = media.url;
+      if (now === "active") {
+        held = calm.matches;
+        if (!held) void play();
+      } else if (now === "near") {
+        video.pause();
+        if (video.currentTime) video.currentTime = 0;
+      }
+    },
+  };
+}

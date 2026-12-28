@@ -1,0 +1,186 @@
+import { asError, checkClip, exportKey, write } from "./api";
+import { busy, h, icon, toast, type Child } from "./dom";
+import { embed } from "./post";
+import { state } from "./state";
+import type { EmbeddedPost, FeedItem, Media, NewPost } from "./types";
+
+export function dialog(title: string, body: Child, options: { wide?: boolean; onclose?: () => void } = {}): HTMLDialogElement {
+  const close = h("button", { class: "round", "aria-label": "Close", type: "button" }, icon("close"));
+  const el = h("dialog", { "aria-label": title, class: options.wide ? "wide" : null },
+    h("header", null, h("h2", null, title), close), h("div", { class: "dialog-body" }, body));
+  close.addEventListener("click", () => el.close());
+  // A press that both starts and ends on the backdrop closes the dialog.
+  let pressed = false;
+  el.addEventListener("pointerdown", (e) => (pressed = e.target === el));
+  el.addEventListener("click", (e) => { if (pressed && e.target === el) el.dispatchEvent(new Event("cancel", { cancelable: true })) && el.close(); });
+  el.addEventListener("close", () => { el.remove(); options.onclose?.(); });
+  document.body.append(el);
+  el.showModal();
+  return el;
+}
+
+export function confirm(title: string, text: string, action: string, run: () => Promise<unknown>): void {
+  const error = h("p", { class: "error", role: "alert" });
+  const el = dialog(title, [
+    h("p", null, text), error,
+    h("div", { class: "row end" },
+      h("button", { class: "button quiet", onclick: () => el.close() }, "Cancel"),
+      h("button", { class: "button danger", onclick: busy(async () => {
+        try { await run(); el.close(); } catch (e) { error.textContent = asError(e).message; }
+      }) }, action)),
+  ]);
+}
+
+export interface MenuItem { label: string; run: () => void; danger?: boolean }
+
+export function menu(anchor: HTMLElement, items: MenuItem[]): void {
+  document.querySelector(".menu")?.remove();
+  const el = h("div", { class: "menu", role: "menu" },
+    items.map((item) => h("button", { role: "menuitem", class: item.danger ? "danger" : null, onclick: () => { close(); item.run(); } }, item.label)));
+  const close = () => { el.remove(); document.removeEventListener("pointerdown", outside, true); anchor.setAttribute("aria-expanded", "false"); };
+  const outside = (e: Event) => { if (!el.contains(e.target as Node)) close(); };
+  el.addEventListener("keydown", (e) => {
+    const all = [...el.children] as HTMLElement[];
+    const at = all.indexOf(document.activeElement as HTMLElement);
+    if (e.key === "Escape" || e.key === "Tab") { close(); anchor.focus(); e.preventDefault(); e.stopPropagation(); }
+    if (e.key === "ArrowDown") { all[(at + 1) % all.length]!.focus(); e.preventDefault(); }
+    if (e.key === "ArrowUp") { all[(at - 1 + all.length) % all.length]!.focus(); e.preventDefault(); }
+  });
+  (anchor.closest("dialog") ?? document.body).append(el);
+  const a = anchor.getBoundingClientRect(), m = el.getBoundingClientRect();
+  el.style.left = `${Math.max(8, Math.min(a.left, innerWidth - m.width - 8))}px`;
+  el.style.top = `${a.bottom + m.height + 8 > innerHeight ? Math.max(8, a.top - m.height - 4) : a.bottom + 4}px`;
+  document.addEventListener("pointerdown", outside, true);
+  anchor.setAttribute("aria-expanded", "true");
+  (el.firstElementChild as HTMLElement).focus();
+}
+
+const MAX = 300;
+export const length = (text: string) => [...text.trim()].length;
+
+export function field(label: string, input: HTMLElement, hint?: Child): HTMLElement {
+  return h("label", { class: "field" }, h("span", null, label), input, hint ? h("small", null, hint) : null);
+}
+
+/** The composer, for posts, replies, quotes and clips. */
+export function compose(options: { reply?: EmbeddedPost; quote?: EmbeddedPost; clip?: boolean } = {}): void {
+  const { reply, quote } = options;
+  let clip = options.clip ?? false;
+  const text = h("textarea", {
+    rows: 5, "aria-label": "Post text", autofocus: true,
+    placeholder: reply ? `Reply to @${reply.author.handle}` : quote ? "Add your thoughts" : "What's on your mind?",
+  });
+  const count = h("span", { class: "count", role: "status" });
+  const error = h("p", { class: "error", role: "alert" });
+  const url = h("input", { type: "url", inputmode: "url", placeholder: "https://example.org/video.mp4", autocomplete: "off" });
+  const poster = h("input", { type: "url", inputmode: "url", placeholder: "https://example.org/cover.jpg", autocomplete: "off" });
+  const credit = h("input", { type: "text", maxlength: 120, placeholder: "Who made it, and under which licence", autocomplete: "off" });
+  const clipFields = h("div", { class: "clip-fields" },
+    field("Video link", url, "A direct link to an MP4 or WebM file. Pages from TikTok or YouTube won't work."),
+    field("Cover image link (optional)", poster), field("Credit (optional)", credit),
+    h("p", { class: "hint" }, "Rivet doesn't store videos. Whoever hosts the file can see the IP address of people who watch it. Only share videos you're allowed to."));
+  const send = h("button", { class: "button", type: "submit" }, reply ? "Reply" : "Post");
+  const toggle = h("button", { class: "button quiet", type: "button", onclick: () => { clip = !clip; update(); if (clip) url.focus(); } });
+
+  const update = () => {
+    const n = length(text.value);
+    count.textContent = n > MAX - 60 ? String(MAX - n) : "";
+    count.classList.toggle("over", n > MAX);
+    send.disabled = n > MAX || (n === 0 && !(clip && url.value.trim()));
+    clipFields.hidden = !clip;
+    toggle.replaceChildren(icon("clips"), clip ? "Remove video" : "Add video link");
+  };
+  const form = h("form", {
+    onsubmit: async (e: Event) => {
+      e.preventDefault();
+      if (send.disabled) return;
+      send.disabled = true;
+      error.textContent = "";
+      try {
+        const post: NewPost = { body: text.value };
+        if (reply) post.reply_to = reply.id;
+        if (quote) post.quote_of = quote.id;
+        if (clip && url.value.trim()) {
+          send.textContent = "Checking video…";
+          post.media_url = await checkClip(url.value);
+          if (poster.value.trim()) post.poster_url = poster.value;
+          if (credit.value.trim()) post.credit = credit.value;
+        }
+        const item = await write<FeedItem>({ kind: "post", post });
+        sent = true;
+        el.close();
+        document.dispatchEvent(new CustomEvent("rivet:posted", { detail: item }));
+        toast(reply ? "Reply posted." : "Posted.");
+      } catch (e) {
+        error.textContent = asError(e).message;
+      } finally {
+        send.textContent = reply ? "Reply" : "Post";
+        update();
+      }
+    },
+  }, text, reply || quote ? null : clipFields, error,
+    h("div", { class: "row" }, reply || quote ? null : toggle, h("span", { class: "grow" }), count, send));
+  form.addEventListener("input", update);
+  form.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) form.requestSubmit(); });
+  update();
+
+  let sent = false;
+  const el = dialog(reply ? "Reply" : quote ? "Quote" : "New post", [reply || quote ? embed(reply ?? quote!) : null, form], { wide: true });
+  // Don't lose a draft to a stray Escape or click.
+  el.addEventListener("cancel", (e) => {
+    if (sent || !(text.value.trim() || url.value.trim())) return;
+    e.preventDefault();
+    confirm("Discard this draft?", "What you've written won't be saved.", "Discard", async () => { sent = true; el.close(); });
+  });
+  text.focus();
+}
+
+const REASONS: [string, string][] = [
+  ["spam", "Spam or scam"], ["harassment", "Harassment or bullying"], ["hate", "Hate"], ["violence", "Violence or threats"],
+  ["sexual", "Sexual content"], ["illegal", "Illegal content"], ["copyright", "Uses someone's work without permission"], ["other", "Something else"],
+];
+
+export function report(target: { post_id?: number; handle?: string }): void {
+  const reason = h("select", null, REASONS.map(([value, label]) => h("option", { value }, label)));
+  const detail = h("textarea", { rows: 3, maxlength: 300 });
+  const error = h("p", { class: "error", role: "alert" });
+  const el = dialog(target.post_id ? "Report post" : `Report @${target.handle}`, h("form", {
+    onsubmit: async (e: Event) => {
+      e.preventDefault();
+      try {
+        await write({ kind: "report", report: { ...target, reason: reason.value, detail: detail.value } });
+        el.close();
+        toast("Report sent. A moderator will look at it.");
+      } catch (e) { error.textContent = asError(e).message; }
+    },
+  }, field("What's wrong?", reason), field("Anything else we should know? (optional)", detail), error,
+    h("div", { class: "row end" }, h("button", { class: "button", type: "submit" }, "Send report"))));
+}
+
+export function backup(onclose?: () => void): void {
+  const one = h("input", { type: "password", autocomplete: "new-password", minlength: 10, required: true });
+  const two = h("input", { type: "password", autocomplete: "new-password", required: true });
+  const error = h("p", { class: "error", role: "alert" });
+  const save = h("button", { class: "button", type: "submit" }, "Save backup file");
+  const el = dialog("Back up your key", h("form", {
+    onsubmit: async (e: Event) => {
+      e.preventDefault();
+      if ([...one.value].length < 10) { error.textContent = "Use at least 10 characters."; return; }
+      if (one.value !== two.value) { error.textContent = "The passphrases don't match."; return; }
+      save.disabled = true;
+      error.textContent = "";
+      try {
+        if (await exportKey(state.me!.handle, one.value)) {
+          localStorage.setItem("backed-up", state.me!.handle);
+          el.close();
+          toast("Backup saved. Keep the file and the passphrase somewhere safe.");
+        }
+      } catch (e) { error.textContent = asError(e).message; }
+      save.disabled = false;
+    },
+  }, h("p", null, "Your key is your account. This saves an encrypted copy you can use to log in on another device, or if this one breaks. Nobody can reset the passphrase for you."),
+    field("Passphrase", one, "At least 10 characters. A few random words work well."), field("Repeat passphrase", two), error,
+    h("div", { class: "row end" }, save)), { onclose });
+}
+
+export const mediaLabel = (media: Media) => (media.credit ? `Video: ${media.credit}` : "Video");

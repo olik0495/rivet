@@ -58,6 +58,20 @@ impl Reply {
     }
 }
 
+/// An HTTP client with bundled root certificates, which behave the same on
+/// every platform.
+pub fn http_builder() -> reqwest::ClientBuilder {
+    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+    // `ring` is used because its alternative needs extra C tools for Android.
+    #[allow(deprecated)]
+    let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+    let builder = reqwest::Client::builder().user_agent(concat!("Rivet/", env!("CARGO_PKG_VERSION")));
+    match rustls::ClientConfig::builder_with_provider(provider).with_safe_default_protocol_versions() {
+        Ok(tls) => builder.tls_backend_preconfigured(tls.with_root_certificates(roots).with_no_client_auth()),
+        Err(_) => builder.https_only(true),
+    }
+}
+
 pub struct ApiClient {
     http: reqwest::Client,
     origin: Url,
@@ -80,22 +94,10 @@ impl ApiClient {
             (Some(h), None) => h.to_owned(),
             _ => return Err(config("The server address isn't valid.")),
         };
-        // Bundled root certificates behave the same on every platform. `ring`
-        // is used because its alternative needs extra C tools for Android.
-        let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-        #[allow(deprecated)]
-        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
-        let tls = rustls::ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
-            .map_err(|_| config("Secure connections aren't available."))?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
-        let http = reqwest::Client::builder()
-            .tls_backend_preconfigured(tls)
+        let http = http_builder()
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(20))
             .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("Rivet/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|_| config("The network couldn't be set up."))?;
         Ok(Self { http, origin, host, clock_offset: AtomicI64::new(0) })

@@ -1,0 +1,51 @@
+[package]
+name = "rivet-app"
+description = "Rivet for Windows, Linux and Android"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "rivet_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "rivet"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+serde_json.workspace = true
+url.workspace = true
+
+[dependencies]
+rivet-client.workspace = true
+rivet-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+url.workspace = true
+tauri = { version = "2.13", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-opener = "2"
+keyring-core = "1.1"
+rusqlite = { version = "0.44", features = ["bundled"] }
+reqwest = { version = "0.13", default-features = false }
+semver = "1"
+tokio = { version = "1", features = ["sync"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = "1.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus-secret-service-keyring-store = "2.1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android-native-keyring-store = "2"
+
+# The updater is for desktop only. Android links to the new APK instead.
+[target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
+tauri-plugin-updater = "2"
+
+[lints]
+workspace = true

@@ -16,7 +16,7 @@ export const env = {
   ...process.env,
   [pathKey]: [join(homedir(), ".cargo", "bin"), process.env[pathKey]].join(delimiter),
   WRANGLER_SEND_METRICS: "false",
-  CI: "1", // no questions
+  CI: "true", // no questions
 };
 
 export function run(command, args, options = {}) {
@@ -74,7 +74,7 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   if (process.argv.includes("--fresh")) rmSync(state, { recursive: true, force: true });
   migrate(state);
   if (/"n":\s*0/.test(d1(state, ["execute", "rivet", "--json", "--command", "SELECT COUNT(*) AS n FROM users"]))) {
-    d1(state, ["execute", "rivet", "--file", join(root, "scripts", "seed.sql")]);
+    for (const file of ["seed.sql", "seed-clips.sql"]) d1(state, ["execute", "rivet", "--file", join(root, "scripts", file)]);
     console.log("Added demo data.");
   }
   const { child } = await start({ state, port: 8787 });

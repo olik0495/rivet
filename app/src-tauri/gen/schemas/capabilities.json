@@ -1,0 +1,1 @@
+{"main":{"identifier":"main","description":"The interface may only call Rivet's own commands; it gets no plugin or system access.","local":true,"windows":["main"],"permissions":[]}}

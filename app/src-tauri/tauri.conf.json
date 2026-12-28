@@ -1,0 +1,70 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Rivet",
+  "version": "../../package.json",
+  "identifier": "io.github.placeholder.rivet",
+  "build": {
+    "frontendDist": "../dist",
+    "devUrl": "http://localhost:1420",
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Rivet",
+        "width": 1120,
+        "height": 780,
+        "minWidth": 360,
+        "minHeight": 480,
+        "backgroundColor": "#12181a"
+      }
+    ],
+    "security": {
+      "csp": {
+        "default-src": "'self'",
+        "script-src": "'self'",
+        "style-src": "'self'",
+        "font-src": "'self'",
+        "img-src": "'self' data: https:",
+        "media-src": "https:",
+        "connect-src": "'self' ipc: http://ipc.localhost",
+        "object-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'",
+        "frame-src": "'none'"
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis",
+      "deb",
+      "rpm",
+      "appimage"
+    ],
+    "category": "SocialNetworking",
+    "shortDescription": "Short posts and vertical clips",
+    "longDescription": "Rivet is a small, open microblog with a vertical clips feed.",
+    "license": "MIT",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgzNERCNjY0NjkxMDM2REYKUldUZk5oQnBaTFpOZ3hVL2puakEwRmRad2F0bk5ZUDFDUC8zcWhUek02N0YxekpxQVpUWTZOK3gK",
+      "endpoints": [
+        "https://github.com/OWNER/rivet/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

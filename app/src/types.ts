@@ -1,0 +1,46 @@
+// Mirrors crates/types/src/api.rs.
+export interface User { handle: string; display_name: string }
+export interface Me extends User { bio: string; is_admin: boolean; suspended: boolean }
+export interface Profile extends User {
+  bio: string; created_at: number; followers: number; following: number; posts: number; is_me: boolean;
+  viewer_follows: boolean; follows_viewer: boolean; viewer_blocks: boolean; blocks_viewer: boolean; suspended: boolean;
+}
+export interface Media { url: string; poster: string | null; credit: string | null }
+export interface EmbeddedPost { id: number; author: User; body: string; media: Media | null; created_at: number }
+export interface Post extends EmbeddedPost {
+  reply_to: number | null; likes: number; replies: number; reposts: number; quotes: number;
+  liked: boolean; reposted: boolean; quoted: { post: EmbeddedPost | null } | null;
+}
+export interface FeedItem { item_id: number; reposted_by: User | null; post: Post | null }
+export interface Page<T> { items: T[]; next: number | null }
+export interface Toggled { active: boolean; count: number }
+export interface Report {
+  id: number; reason: string; detail: string; created_at: number; reporter: string; subject: string;
+  subject_suspended: boolean; post_id: number | null; post_body: string | null; post_media: string | null;
+}
+export interface Info { version: string; debug: boolean; mobile: boolean; server: string; repo_url: string; releases_url: string }
+export interface Update { version: string; notes: string; url: string | null }
+export interface AppError { code: string; message: string }
+export interface Loaded<T> { data: T; stale: AppError | null; saved_at: number | null }
+export type Tab = "posts" | "replies" | "clips";
+type Cursor = { cursor?: number | null };
+export type Read =
+  | ({ kind: "home" | "recent" | "popular" | "clips" | "blocks" | "reports" } & Cursor)
+  | { kind: "thread"; id: number }
+  | ({ kind: "replies"; id: number } & Cursor)
+  | { kind: "profile"; handle: string }
+  | ({ kind: "profile_posts"; handle: string; tab: Tab } & Cursor)
+  | ({ kind: "followers" | "following"; handle: string } & Cursor)
+  | ({ kind: "search_posts"; q: string } & Cursor)
+  | { kind: "search_users"; q: string };
+export interface NewPost {
+  body: string; reply_to?: number; quote_of?: number; media_url?: string; poster_url?: string; credit?: string;
+}
+export type Write =
+  | { kind: "post"; post: NewPost }
+  | { kind: "delete_post" | "remove_post"; id: number }
+  | { kind: "like" | "repost"; id: number; on: boolean }
+  | { kind: "follow" | "block" | "suspend"; handle: string; on: boolean }
+  | { kind: "edit_profile"; profile: { display_name: string; bio: string } }
+  | { kind: "report"; report: { post_id?: number; handle?: string; reason: string; detail: string } }
+  | { kind: "resolve_report"; id: number; action: "dismiss" | "remove_post" | "suspend_user" };

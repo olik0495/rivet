@@ -1,0 +1,111 @@
+import { asError, write } from "../api";
+import { backup, dialog, field, menu, report, type MenuItem } from "../dialogs";
+import { busy, h, icon, toast } from "../dom";
+import { avatar, number, rich } from "../format";
+import { empty, loader, pagedList } from "../list";
+import { block } from "../post";
+import { back, refresh, type View } from "../router";
+import { state } from "../state";
+import type { Me, Profile, Tab, Toggled, User } from "../types";
+import { postList, tabs, userRow } from "./feeds";
+
+const joined = new Intl.DateTimeFormat("en", { month: "long", year: "numeric" });
+const header = (title: string, extra?: HTMLElement) => h("header", { class: "bar" },
+  h("button", { class: "round", "aria-label": "Back", onclick: back }, icon("back")), h("h1", null, title), extra);
+
+function editProfile(): void {
+  const me = state.me!;
+  const name = h("input", { value: me.display_name, maxlength: 40, required: true });
+  const bio = h("textarea", { rows: 4, maxlength: 160 }, me.bio);
+  const error = h("p", { class: "error", role: "alert" });
+  const el = dialog("Edit profile", h("form", {
+    onsubmit: async (e: Event) => {
+      e.preventDefault();
+      try {
+        state.me = await write<Me>({ kind: "edit_profile", profile: { display_name: name.value, bio: bio.value } });
+        el.close(); refresh();
+      } catch (err) { error.textContent = asError(err).message; }
+    },
+  }, field("Name", name), field("Bio", bio, "Up to 160 characters."), error, h("div", { class: "row end" }, h("button", { class: "button", type: "submit" }, "Save"))));
+}
+
+function followButton(profile: Profile, followers: HTMLElement): HTMLElement {
+  const button = h("button", { class: "button", onclick: busy(async () => {
+    try {
+      const result = await write<Toggled>({ kind: "follow", handle: profile.handle, on: !profile.viewer_follows });
+      profile.viewer_follows = result.active;
+      followers.textContent = number(result.count);
+      draw();
+    } catch (e) { toast(asError(e).message); }
+  }) });
+  const draw = () => {
+    button.textContent = profile.viewer_follows ? "Following" : profile.follows_viewer ? "Follow back" : "Follow";
+    button.classList.toggle("quiet", profile.viewer_follows);
+    button.setAttribute("aria-pressed", String(profile.viewer_follows));
+  };
+  draw();
+  return button;
+}
+
+function unblock(handle: string): HTMLElement {
+  return h("button", { class: "button quiet", onclick: busy(async () => {
+    try { await write({ kind: "block", handle, on: false }); toast(`Unblocked @${handle}.`); refresh(); } catch (e) { toast(asError(e).message); }
+  }) }, "Unblock");
+}
+
+function head(p: Profile): HTMLElement {
+  const followers = h("strong", null, number(p.followers));
+  const more = h("button", { class: "round", "aria-label": "More", onclick: () => {
+    const items: MenuItem[] = [{ label: "Report", run: () => report({ handle: p.handle }) }];
+    if (!p.viewer_blocks) items.push({ label: `Block @${p.handle}`, danger: true, run: () => block(p.handle, refresh) });
+    if (state.me?.is_admin) items.push({ label: p.suspended ? "Lift suspension" : "Suspend account", danger: !p.suspended, run: async () => {
+      try { await write({ kind: "suspend", handle: p.handle, on: !p.suspended }); refresh(); } catch (e) { toast(asError(e).message); }
+    } });
+    menu(more, items);
+  } }, icon("more"));
+  const actions = p.is_me
+    ? [h("button", { class: "button quiet", onclick: editProfile }, "Edit profile"), h("a", { class: "round", href: "#/settings", "aria-label": "Settings" }, icon("settings"))]
+    : [p.viewer_blocks ? unblock(p.handle) : p.blocks_viewer || p.suspended ? null : followButton(p, followers), more];
+  return h("section", { class: "profile" }, h("div", { class: "row" }, avatar(p), h("span", { class: "grow" }), actions),
+    h("h2", null, p.display_name), h("p", { class: "handle" }, `@${p.handle}`, p.follows_viewer ? h("span", { class: "tag" }, "Follows you") : null),
+    p.bio ? h("p", { class: "body" }, rich(p.bio)) : null,
+    h("p", { class: "counts" }, h("a", { href: `#/u/${p.handle}/following` }, h("strong", null, number(p.following)), " following"),
+      h("a", { href: `#/u/${p.handle}/followers` }, followers, p.followers === 1 ? " follower" : " followers"), h("span", null, `Joined ${joined.format(p.created_at * 1000)}`)));
+}
+
+export function profile(handle: string, tabName?: string): View {
+  const tab: Tab = tabName === "replies" || tabName === "clips" ? tabName : "posts";
+  const mine = handle === state.me?.handle;
+  const body = loader<Profile>({ kind: "profile", handle }, (p) => {
+    const top = head(p);
+    if (p.suspended) return [top, empty("Account suspended", "This account broke the content rules.")];
+    if (p.blocks_viewer) return [top, empty("You're blocked", `You can't see @${p.handle}'s posts.`)];
+    if (p.viewer_blocks) return [top, empty("You blocked this account", "Unblock it to see its posts.")];
+    const base = `#/u/${p.handle}`;
+    return [
+      mine && localStorage.getItem("backed-up") !== p.handle
+        ? h("div", { class: "note" }, h("span", null, "Your key isn't backed up from this device yet. If you lose it, you lose the account."), h("button", { class: "link", onclick: () => backup(refresh) }, "Back up now")) : null,
+      top, tabs("Profile", [["Posts", base, tab === "posts"], ["Replies", `${base}/replies`, tab === "replies"], ["Clips", `${base}/clips`, tab === "clips"]]),
+      postList((cursor) => ({ kind: "profile_posts", handle, tab, cursor }), () =>
+        empty(`No ${tab} yet`, mine ? "What you share will show up here." : `@${p.handle} hasn't shared any ${tab}.`)),
+    ];
+  }, 2);
+  return { title: `@${handle}`, node: h("div", { class: "page" }, header(mine ? "Profile" : `@${handle}`), body) };
+}
+
+export function people(handle: string, kind: "followers" | "following"): View {
+  const list = pagedList<User>({ request: (cursor) => ({ kind, handle, cursor }), draw: (u) => userRow(u),
+    empty: () => empty("Nobody here yet", kind === "followers" ? `Nobody follows @${handle} yet.` : `@${handle} doesn't follow anyone yet.`) });
+  return { title: `@${handle}`, node: h("div", { class: "page" }, header(kind === "followers" ? `Followers of @${handle}` : `@${handle} follows`), list) };
+}
+
+export function blocked(): View {
+  const list = pagedList<User>({ request: (cursor) => ({ kind: "blocks", cursor }), empty: () => empty("No blocked accounts", "Accounts you block are listed here."),
+    draw: (u) => {
+      const row: HTMLElement = userRow(u, h("button", { class: "button quiet above", onclick: busy(async () => {
+        try { await write({ kind: "block", handle: u.handle, on: false }); row.remove(); } catch (e) { toast(asError(e).message); }
+      }) }, "Unblock"));
+      return row;
+    } });
+  return { title: "Blocked accounts", node: h("div", { class: "page" }, header("Blocked accounts"), list) };
+}
