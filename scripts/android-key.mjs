@@ -1,8 +1,10 @@
 // Creates the Android signing key once and stores it in the repo's GitHub
-// secrets. Run it yourself in a terminal: it asks for a password.
-//   node scripts/android-key.mjs
+// secrets.
+//   node scripts/android-key.mjs            asks for a password, in a terminal
+//   node scripts/android-key.mjs --random   makes one up and keeps it in secrets/
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -42,18 +44,26 @@ function secret(question) {
 }
 const stop = (text) => { console.error(`\n${text}`); process.exit(1); };
 
-if (!process.stdin.isTTY) stop("Run this in a terminal window.");
 const have = existsSync(keystore);
-console.log(have
+const saved = join(root, "secrets", "android-password.txt");
+let password;
+if (process.argv.includes("--random")) {
+  if (have && !existsSync(saved)) stop("There is already a key in secrets/android.jks with a password of your own. Run this without --random.");
+  if (!existsSync(saved)) {
+    mkdirSync(dirname(saved), { recursive: true });
+    writeFileSync(saved, randomBytes(24).toString("base64url"));
+  }
+  password = readFileSync(saved, "utf8").trim();
+} else if (!process.stdin.isTTY) stop("Run this in a terminal window, or add --random.");
+else console.log(have
   ? "\nYou already have an Android key in secrets/android.jks. Type its password to send it to GitHub.\n"
   : "\nChoose a password for Rivet's Android signing key.\nUse at least 12 letters, numbers or - _ . and save it in your password manager.\nIf you lose the key or the password, installed Android apps can never be updated.\n");
-let password;
-for (;;) {
-  password = await secret("Password: ");
-  if (have) break;
-  if (!/^[A-Za-z0-9._-]{12,}$/.test(password)) { console.log("Use at least 12 characters: only letters, numbers and - _ . (no spaces).\n"); continue; }
-  if ((await secret("Repeat it: ")) === password) break;
-  console.log("Those don't match. Try again.\n");
+while (!password) {
+  const typed = await secret("Password: ");
+  if (have) { password = typed; continue; }
+  if (!/^[A-Za-z0-9._-]{12,}$/.test(typed)) { console.log("Use at least 12 characters: only letters, numbers and - _ . (no spaces).\n"); continue; }
+  if ((await secret("Repeat it: ")) === typed) password = typed;
+  else console.log("Those don't match. Try again.\n");
 }
 const env = { ...process.env, RIVET_KEY_PASSWORD: password };
 if (!have) {

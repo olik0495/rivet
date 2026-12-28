@@ -5,6 +5,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+// GitHub's machines are much slower than an ordinary computer.
+const patience = process.env.GITHUB_ACTIONS ? 4 : 1;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export class App {
@@ -33,13 +35,13 @@ export class App {
   /** Attaches to the page behind a local debugging port. */
   async connect(port) {
     let target;
-    for (let i = 0; i < 100 && !target; i++) {
+    for (let i = 0; i < 100 * patience && !target; i++) {
       await sleep(200);
       if (this.child && this.child.exitCode !== null) throw new Error(`${this.name} exited early: ${this.errors.join("\n")}`);
       const pages = await fetch(`http://127.0.0.1:${port}/json`).then((r) => r.json(), () => []);
       target = pages.find((p) => p.type === "page" && !p.url.startsWith("about:"));
     }
-    if (!target) throw new Error(`${this.name}: no window appeared`);
+    if (!target) throw new Error(`${this.name}: no window appeared\n${this.errors.join("\n")}`);
     this.socket = new WebSocket(target.webSocketDebuggerUrl);
     this.waiting = new Map();
     this.next = 0;
@@ -71,7 +73,7 @@ export class App {
 
   /** Waits until the expression is truthy and returns it. */
   async until(expression, what = expression, timeout = 10000) {
-    for (const end = Date.now() + timeout; ; await sleep(80)) {
+    for (const end = Date.now() + timeout * patience; ; await sleep(80)) {
       const value = await this.eval(`return ${expression}`).catch(() => null);
       if (value) return value;
       if (Date.now() > end) {

@@ -79,7 +79,7 @@ npx wrangler d1 execute rivet --remote --command "UPDATE users SET is_admin = 1 
 node scripts/android-key.mjs
 ```
 
-It asks for a password, creates `secrets/android.jks`, and saves `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_ALIAS` as repository secrets. Without them, releases are desktop only and show a warning.
+It asks for a password (or makes one up with `--random` and keeps it in `secrets/`), creates `secrets/android.jks`, and saves `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_ALIAS` as repository secrets. Without them, releases are desktop only and show a warning.
 
 To sign on your own computer, create `app/src-tauri/gen/android/keystore.properties` with `storeFile`, `keyAlias` and `password`, then run `npm run android:release`. Git ignores that file.
 
