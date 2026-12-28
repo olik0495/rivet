@@ -26,6 +26,7 @@ async function signUp(app, handle, name) {
   await app.fill("input[placeholder=ada_lovelace]", handle);
   await app.fill("input[placeholder='Ada Lovelace']", name);
   await app.click(".check input");
+  await app.until("document.querySelector('.check input').checked", "the checkbox to be ticked");
   await app.click("button[type=submit]", "Create account");
   await app.text("Back up your key");
 }

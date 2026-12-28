@@ -106,7 +106,18 @@ export class App {
   async click(selector, text = "") {
     const find = `[...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => e.checkVisibility() && (e.innerText || e.getAttribute("aria-label") || "").includes(${JSON.stringify(text)}) && !e.disabled)`;
     await this.until(find + " && true", `${selector} "${text}"`);
-    const { x, y } = await this.eval(`const e = ${find}; e.scrollIntoView({ block: "center" }); const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }`);
+    // Fonts and late layout can move things just after a screen opens, so wait until it holds still.
+    const { x, y } = await this.eval(`await document.fonts.ready;
+      const place = () => { const e = ${find}; if (!e) return null; e.scrollIntoView({ block: "center" }); const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; };
+      let last = place();
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        const now = place();
+        if (now && last && now.x === last.x && now.y === last.y) return now;
+        last = now;
+      }
+      if (!last) throw new Error("the element went away");
+      return last;`);
     for (const type of ["mousePressed", "mouseReleased"]) await this.cdp("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
   }
 
