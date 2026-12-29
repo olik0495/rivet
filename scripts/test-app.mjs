@@ -175,13 +175,16 @@ try {
 
   // In a feed, only the clip that's most in view plays, without sound.
   await a.go(`/u/${uma}`);
+  await a.until("document.querySelector('.post .clip-card')", "the clip on the profile");
+  await a.eval("document.querySelector('.post .clip-card').scrollIntoView({ block: 'center' })");
   await a.until("[...document.querySelectorAll('.post video')].filter((v) => !v.paused && v.currentTime > 0 && v.muted).length === 1", "the clip in the feed to play", 20000);
   await a.go("/explore/recent");
   await a.until("document.querySelectorAll('.post video').length > 3", "clips in Explore");
+  await a.eval("document.querySelector('.post .clip-card').scrollIntoView({ block: 'center' })");
   await a.until("[...document.querySelectorAll('.post video')].filter((v) => !v.paused && v.currentTime > 0).length === 1", "one playing clip in Explore", 20000);
-  await a.eval("document.querySelector('#view').scrollTo(0, 1500)");
-  await new Promise((r) => setTimeout(r, 1200));
-  check(await a.eval("const v = [...document.querySelectorAll('.post video')]; return v.filter((x) => !x.paused).length === 1 && v[0].paused && !v[0].hasAttribute('src')"), "clips in a feed play one at a time, muted, and unload off screen");
+  await a.eval("document.querySelectorAll('.post .clip-card')[2].scrollIntoView({ block: 'center' })");
+  await a.until("(() => { const v = [...document.querySelectorAll('.post video')]; return v.filter((x) => !x.paused).length === 1 && v[0].paused && !v[0].hasAttribute('src') })()", "only the clip in view to play and the first to unload");
+  step("clips in a feed play one at a time, muted, and unload off screen");
 
   await a.go("/settings");
   await a.calm(true);
