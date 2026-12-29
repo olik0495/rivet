@@ -59,6 +59,8 @@ npx wrangler deploy                 # copy the address into rivet.config.json
 
 Keep a copy of `SERVER_SECRET`, because Cloudflare won't show it again, and never change it: handles of deleted accounts are reserved with it.
 
+For a later update: set the version, apply the migrations, deploy, and run the check of a deployed server from the table above. It waits until Cloudflare has switched over, and uses up two of the five sign-ups allowed per address and day. Release the app after that, because new apps need the new server.
+
 To make yourself a moderator, sign up in the app, then run:
 
 ```sh
@@ -86,7 +88,7 @@ To sign on your own computer, create `app/src-tauri/gen/android/keystore.propert
 ## Release
 
 1. `node scripts/set-version.mjs 0.2.0`, then commit and push. The Android `versionCode` comes from this version, so it always goes up.
-2. Wait for CI to pass on `main`.
+2. Wait for CI to pass on `main`. If you merge on GitHub, turn on **Keep my email addresses private** in your GitHub email settings first, or the merge publishes your address.
 3. `git tag v0.2.0 && git push origin v0.2.0`
 
 The workflow makes a draft, builds and signs everything, and publishes only when every file and a valid `latest.json` are attached. The website picks up the new files by itself. For the website, set **Settings → Pages → Source** to **GitHub Actions** once.

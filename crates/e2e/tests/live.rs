@@ -24,17 +24,39 @@ impl User {
         Self { api, key, handle }
     }
     async fn call(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value, String> {
-        self.api.call(&self.key, method, path, body.as_ref()).await.map_err(|e| e.code)
+        self.api.call(&self.key, method, path, body.as_ref()).await.map_err(|e| format!("{} ({})", e.code, e.message))
     }
     async fn delete(&self) {
         self.call("DELETE", "/v1/me", Some(json!({ "confirm_handle": self.handle }))).await.unwrap();
     }
 }
 
+/// For a minute or two after a deployment, Cloudflare still sends some requests
+/// to the old version. Waits until only the new one answers, because every try
+/// uses up two of the five new accounts allowed per address and day.
+async fn all_new() {
+    let origin = std::env::var("RIVET_TEST_API").expect("set RIVET_TEST_API to the server's address");
+    let api = ApiClient::new(&origin, false).unwrap();
+    let mut in_a_row = 0;
+    for _ in 0..300 {
+        let health = api.send_raw(None, "GET", "/health", vec![]).await.unwrap().parse::<Value>().unwrap();
+        in_a_row = if health["version"] == env!("CARGO_PKG_VERSION") { in_a_row + 1 } else { 0 };
+        if in_a_row == 20 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    panic!("{origin} doesn't run version {}", env!("CARGO_PKG_VERSION"));
+}
+
 async fn use_it(a: &User, b: &User) -> Result<(), String> {
     let expect = |ok: bool, what: &str| if ok { Ok(()) } else { Err(what.to_owned()) };
-    a.api.login(&a.key).await.map_err(|e| e.code)?;
-    let found = a.api.key_from_password(&a.handle, "a passing check").await.map_err(|e| e.code)?;
+    a.api.login(&a.key).await.map_err(|e| format!("{} ({})", e.code, e.message))?;
+    let found = a
+        .api
+        .key_from_password(&a.handle, "a passing check")
+        .await
+        .map_err(|e| format!("{} ({})", e.code, e.message))?;
     expect(found.public_key() == a.key.public_key(), "the password opened another account")?;
     expect(a.api.key_from_password(&a.handle, "a wrong guess").await.is_err(), "a wrong password worked")?;
 
@@ -44,11 +66,17 @@ async fn use_it(a: &User, b: &User) -> Result<(), String> {
     let mut answers = Vec::new();
     for (key, ts) in [(Some(&a.key), now), (Some(&a.key), now), (Some(&a.key), now - 600), (None, now)] {
         let signed = key.map(|k| (k, ts, nonce.as_str()));
-        answers.push(a.api.send_raw(signed, "POST", "/v1/posts", body.clone()).await.map_err(|e| e.code)?);
+        answers.push(
+            a.api
+                .send_raw(signed, "POST", "/v1/posts", body.clone())
+                .await
+                .map_err(|e| format!("{} ({})", e.code, e.message))?,
+        );
     }
     let codes: Vec<u16> = answers.iter().map(|r| r.status).collect();
     expect(codes[0] == 200 && codes[1..].iter().all(|c| (400..500).contains(c)), &format!("replay checks: {codes:?}"))?;
-    let post = answers[0].parse::<FeedItem>().map_err(|e| e.code)?.post.ok_or("no post")?.id;
+    let post =
+        answers[0].parse::<FeedItem>().map_err(|e| format!("{} ({})", e.code, e.message))?.post.ok_or("no post")?.id;
 
     let page = |v: Value| v["items"].as_array().map_or(0, Vec::len);
     b.call("PUT", &format!("/v1/users/{}/follow", a.handle), None).await?;
@@ -56,7 +84,11 @@ async fn use_it(a: &User, b: &User) -> Result<(), String> {
     b.call("PUT", &format!("/v1/posts/{post}/like"), None).await?;
     b.call("PUT", &format!("/v1/posts/{post}/repost"), None).await?;
     b.call("POST", "/v1/posts", Some(json!({ "body": "Got it", "reply_to": post }))).await?;
-    let thread = a.api.get::<Thread>(&a.key, &format!("/v1/posts/{post}")).await.map_err(|e| e.code)?;
+    let thread = a
+        .api
+        .get::<Thread>(&a.key, &format!("/v1/posts/{post}"))
+        .await
+        .map_err(|e| format!("{} ({})", e.code, e.message))?;
     let seen = thread.items.last().and_then(|i| i.post.as_ref()).ok_or("the post is missing")?;
     expect((seen.likes, seen.reposts, seen.replies) == (1, 1, 1), "the counters are wrong")?;
     for path in ["/v1/feed/home", "/v1/feed/recent", "/v1/feed/popular", "/v1/feed/clips"] {
@@ -65,9 +97,10 @@ async fn use_it(a: &User, b: &User) -> Result<(), String> {
     }
     // Chat and the online dot, over a live connection.
     a.call("PUT", &format!("/v1/users/{}/follow", b.handle), None).await?;
-    let mut line = b.api.live(&b.key).await.map_err(|e| e.code)?;
-    let _other = a.api.live(&a.key).await.map_err(|e| e.code)?;
-    let body = chat::seal(&a.key, &b.key.public_key(), "Can you hear me?").map_err(|e| e.code)?;
+    let mut line = b.api.live(&b.key).await.map_err(|e| format!("{} ({})", e.code, e.message))?;
+    let _other = a.api.live(&a.key).await.map_err(|e| format!("{} ({})", e.code, e.message))?;
+    let body = chat::seal(&a.key, &b.key.public_key(), "Can you hear me?")
+        .map_err(|e| format!("{} ({})", e.code, e.message))?;
     a.call("POST", &format!("/v1/chats/{}", b.handle), Some(json!({ "body": body }))).await?;
     let (mut online, mut heard) = (false, false);
     while !(online && heard) {
@@ -91,6 +124,7 @@ async fn use_it(a: &User, b: &User) -> Result<(), String> {
 #[tokio::test]
 #[ignore = "uses a deployed server"]
 async fn the_deployed_server_works() {
+    all_new().await;
     let (a, b) = (User::new("check_a").await, User::new("check_b").await);
     let result = use_it(&a, &b).await;
     a.delete().await;
