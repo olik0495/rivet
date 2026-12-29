@@ -1,4 +1,4 @@
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
 use rivet_types::signing;
 use zeroize::Zeroizing;
 
@@ -24,6 +24,17 @@ impl Keypair {
 
     pub fn public_key(&self) -> String {
         signing::encode(self.0.verifying_key().as_bytes())
+    }
+
+    /// A secret that only this account and the other one can work out: each
+    /// combines its own private key with the other's public key (X25519).
+    pub(crate) fn shared_with(&self, public_key: &str) -> Option<Zeroizing<[u8; 32]>> {
+        let other = VerifyingKey::from_bytes(&signing::decode::<32>(public_key)?).ok()?;
+        if other.is_weak() {
+            return None;
+        }
+        let own = Zeroizing::new(self.0.to_scalar_bytes());
+        Some(Zeroizing::new(other.to_montgomery().mul_clamped(*own).to_bytes()))
     }
 
     pub fn sign(&self, message: &str) -> String {

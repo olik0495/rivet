@@ -8,6 +8,8 @@ import { empty, failure } from "./list";
 import { go, page, path, startRouter, type View } from "./router";
 import { APP, state } from "./state";
 import type { Me } from "./types";
+import { endLive, goLive, markOnline, unread } from "./live";
+import { chat, chats } from "./views/chats";
 import { clips } from "./views/clips";
 import { explore, home, search } from "./views/feeds";
 import { rail } from "./rail";
@@ -32,6 +34,8 @@ function route(parts: string[], query: URLSearchParams): View {
     case "clip": return clips(Number(second) || undefined);
     case "p": return thread(Number(second) || 0);
     case "u": return third === "followers" || third === "following" ? people(second, third) : profile(second, third);
+    case "chats": return chats();
+    case "chat": return chat(second.toLowerCase());
     case "settings": return settings(leave);
     case "blocked": return blocked();
     case "moderation": return moderation();
@@ -42,9 +46,18 @@ function route(parts: string[], query: URLSearchParams): View {
 function enter(me: Me): void {
   state.me = me;
   const nav: [string, string, Icon | "profile"][] = [["Home", "/home", "home"], ["Explore", "/explore/recent", "explore"], ["Clips", "/clips", "clips"],
-    ["Profile", `/u/${me.handle}`, "profile"], ["Settings", "/settings", "settings"]];
+    ["Chats", "/chats", "chats"], ["Profile", `/u/${me.handle}`, "profile"], ["Settings", "/settings", "settings"]];
   const links = nav.map(([label, to, name]) => h("a", { href: `#${to}`, title: label, "aria-label": label }, name === "profile" ? avatar(me) : icon(name), h("span", null, label)));
-  links[3]!.dataset.me = "";
+  links[4]!.dataset.me = "";
+  const badge = h("b", { class: "badge", hidden: true });
+  links[3]!.append(badge);
+  count = () => {
+    const n = unread();
+    if (String(n) !== badge.textContent) badge.replaceWith(badge); // starts its animation again
+    badge.hidden = !n;
+    badge.textContent = n > 99 ? "99+" : String(n);
+    links[3]!.setAttribute("aria-label", n ? `Chats, ${n} unread` : "Chats");
+  };
   const slot = h("main", { class: "slot" });
   const side = rail();
   const scroller = h("div", { id: "view" }, slot, side.node);
@@ -55,19 +68,26 @@ function enter(me: Me): void {
     scroller));
   if (me.suspended) app.prepend(h("div", { class: "note", role: "alert" }, "Your account is suspended. You can read, but not post or interact."));
   startRouter(scroller, slot, route, (now) => {
+    markOnline(slot);
     side.refresh();
     const root = now.split(/[/?]/)[1];
     links.forEach((a, i) => {
       const to = nav[i]![1];
-      const on = to.startsWith("/u/") ? now === to || now.startsWith(`${to}/`) : to.split("/")[1] === (root === "clip" ? "clips" : root);
+      const on = to.startsWith("/u/") ? now === to || now.startsWith(`${to}/`) : to.split("/")[1] === (root === "clip" ? "clips" : root === "chat" ? "chats" : root);
       if (on) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
     });
     document.body.dataset.view = root;
   });
+  goLive();
 }
+
+let count = () => {};
+document.addEventListener("rivet:inbox", () => count());
 
 function leave(notice?: string): void {
   state.me = null;
+  endLive();
+  delete document.body.dataset.view;
   history.replaceState({ key: 0 }, "", "#/home");
   app.replaceChildren(welcome(enter, notice));
 }

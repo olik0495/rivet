@@ -1,6 +1,6 @@
 //! Runs against a real Worker with a real local D1 database.
 #![allow(clippy::unwrap_used)]
-use rivet_client::{ApiClient, Keypair, Reply};
+use rivet_client::{ApiClient, Keypair, Live, Reply, chat};
 use rivet_types::api::*;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -261,6 +261,195 @@ async fn password_guessing_is_limited() {
     // Even the right password has to wait, but a logged-in device doesn't.
     assert_eq!(api.key_from_password("guess_me", "correct horse").await.unwrap_err().code, "login_limited");
     assert_eq!(api.login(&key).await.unwrap().handle, "guess_me");
+}
+
+async fn befriend(a: &User, b: &User) {
+    let _: Toggled = a.act("PUT", &format!("/v1/users/{}/follow", b.handle)).await;
+    let _: Toggled = b.act("PUT", &format!("/v1/users/{}/follow", a.handle)).await;
+}
+
+/// The next event of one kind. Others, like someone coming online, are skipped.
+async fn event(live: &mut Live, kind: &str) -> Value {
+    let wait = async {
+        loop {
+            let text = live.next().await.expect("the connection closed");
+            let event: Value = serde_json::from_str(&text).unwrap_or_default(); // "pong" isn't JSON
+            if event["type"] == kind {
+                return event;
+            }
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), wait).await.unwrap_or_else(|_| panic!("no {kind} event"))
+}
+
+impl User {
+    async fn write_to(&self, to: &User, text: &str) -> Message {
+        let body = chat::seal(&self.key, &to.key.public_key(), text).unwrap();
+        self.send("POST", &format!("/v1/chats/{}", to.handle), json!({ "body": body })).await
+    }
+    async fn chats(&self) -> Vec<Chat> {
+        self.get::<Page<Chat>>("/v1/chats").await.items
+    }
+    async fn live(&self) -> Live {
+        self.api.live(&self.key).await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn only_mutual_followers_can_chat() {
+    let (ada, bob, eve) = (user("ada").await, user("bob").await, user("eve").await);
+    let to_bob = format!("/v1/chats/{}", bob.handle);
+    let body = || Some(json!({ "body": chat::seal(&ada.key, &bob.key.public_key(), "hi").unwrap() }));
+    assert_eq!(ada.fails("POST", &to_bob, body()).await, "not_friends");
+    let _: Toggled = ada.act("PUT", &format!("/v1/users/{}/follow", bob.handle)).await;
+    assert_eq!(ada.fails("POST", &to_bob, body()).await, "not_friends", "following one way isn't enough");
+    assert!(ada.get::<Page<UserSummary>>("/v1/friends").await.items.is_empty());
+    let _: Toggled = bob.act("PUT", &format!("/v1/users/{}/follow", ada.handle)).await;
+    assert_eq!(ada.get::<Page<UserSummary>>("/v1/friends").await.items[0].handle, bob.handle);
+
+    let first = ada.write_to(&bob, "hello bob").await;
+    ada.write_to(&bob, "are you there?").await;
+    let list = bob.chats().await;
+    assert_eq!((list.len(), list[0].unread, list[0].can_chat), (1, 2, true));
+    assert_eq!(list[0].user.handle, ada.handle);
+    let talk: Conversation = bob.get(&format!("/v1/chats/{}", ada.handle)).await;
+    let texts: Vec<_> =
+        talk.items.iter().map(|m| chat::open(&bob.key, &talk.public_key, false, &m.body).unwrap()).collect();
+    assert_eq!(texts, ["are you there?", "hello bob"]);
+    assert!(!talk.items[0].body.contains("there"));
+
+    // Reading, and what a stranger sees.
+    let read = |last: i64| json!({ "last": last });
+    let _: Done = bob.send("PUT", &format!("/v1/chats/{}/read", ada.handle), read(first.id)).await;
+    assert_eq!(bob.chats().await[0].unread, 2, "a newer message is still unread");
+    let _: Done = bob.send("PUT", &format!("/v1/chats/{}/read", ada.handle), read(talk.items[0].id)).await;
+    assert_eq!(bob.chats().await[0].unread, 0);
+    assert!(eve.chats().await.is_empty());
+    assert!(eve.get::<Conversation>(&to_bob).await.items.is_empty());
+    assert_eq!(eve.fails("DELETE", &format!("/v1/messages/{}", first.id), None).await, "not_found");
+    assert_eq!(bob.fails("DELETE", &format!("/v1/messages/{}", first.id), None).await, "not_found");
+    for bad in ["hello", "", &"A".repeat(6100)] {
+        assert_eq!(ada.fails("POST", &to_bob, Some(json!({ "body": bad }))).await, "invalid");
+    }
+
+    // Taking back the newest message shows the one before it.
+    let _: Done = ada.act("DELETE", &format!("/v1/messages/{}", talk.items[0].id)).await;
+    assert_eq!(bob.chats().await[0].last.as_ref().map(|m| m.id), Some(first.id));
+
+    // Taking back an unread message lowers the count, a read one doesn't.
+    let third = ada.write_to(&bob, "one").await;
+    let fourth = ada.write_to(&bob, "two").await;
+    assert!(third.id > talk.items[0].id, "ids are never used twice");
+    let _: Done = ada.act("DELETE", &format!("/v1/messages/{}", fourth.id)).await;
+    assert_eq!(bob.chats().await[0].unread, 1);
+    let extra = ada.write_to(&bob, "three").await;
+    let _: Done = bob.send("PUT", &format!("/v1/chats/{}/read", ada.handle), read(extra.id)).await;
+    ada.write_to(&bob, "four").await;
+    let _: Done = ada.act("DELETE", &format!("/v1/messages/{}", extra.id)).await;
+    let _: Done = ada.act("DELETE", &format!("/v1/messages/{}", third.id)).await;
+    assert_eq!(bob.chats().await[0].unread, 1);
+
+    // Unfollowing ends the chat but keeps what was said. Blocking hides it.
+    let _: Toggled = bob.act("DELETE", &format!("/v1/users/{}/follow", ada.handle)).await;
+    assert_eq!(ada.fails("POST", &to_bob, body()).await, "not_friends");
+    let kept: Conversation = ada.get(&to_bob).await;
+    assert_eq!((kept.items.len(), kept.can_chat), (2, false));
+    let _: Toggled = bob.act("PUT", &format!("/v1/users/{}/block", ada.handle)).await;
+    assert!(ada.chats().await.is_empty() && bob.chats().await.is_empty());
+    assert_eq!(ada.fails("GET", &to_bob, None).await, "not_found");
+}
+
+#[tokio::test]
+async fn a_long_chat_comes_in_pages_and_goes_with_the_account() {
+    let (ada, bob) = (user("ada").await, user("bob").await);
+    befriend(&ada, &bob).await;
+    for n in 0..45 {
+        let (from, to) = if n % 3 == 0 { (&ada, &bob) } else { (&bob, &ada) };
+        from.write_to(to, &format!("message {n}")).await;
+    }
+    let path = format!("/v1/chats/{}", bob.handle);
+    let first: Conversation = ada.get(&path).await;
+    assert_eq!(first.items.len(), 40);
+    let second: Conversation = ada.get(&format!("{path}?cursor={}", first.next.unwrap())).await;
+    assert_eq!((second.items.len(), second.next), (5, None));
+    let ids: std::collections::BTreeSet<i64> = first.items.iter().chain(&second.items).map(|m| m.id).collect();
+    assert_eq!(ids.len(), 45);
+
+    let _: Done = bob.send("DELETE", "/v1/me", json!({ "confirm_handle": bob.handle })).await;
+    assert!(ada.chats().await.is_empty());
+    for m in &first.items {
+        if m.from == ada.handle {
+            assert_eq!(ada.fails("DELETE", &format!("/v1/messages/{}", m.id), None).await, "not_found");
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn messages_and_typing_arrive_live() {
+    let (ada, bob, eve) = (user("ada").await, user("bob").await, user("eve").await);
+    befriend(&ada, &bob).await;
+    assert_eq!(code(&ada.raw("GET", "/v1/live", None).await), "upgrade");
+    assert_eq!(ada.api.live(&Keypair::generate().unwrap()).await.err().unwrap().code, "no_account");
+    let (mut a, mut b, mut other) = (ada.live().await, bob.live().await, eve.live().await);
+    assert!(a.say("ping").await);
+    assert_eq!(event(&mut b, "hello").await["online"], json!([ada.handle]));
+
+    assert!(a.say(&json!({ "typing": bob.handle }).to_string()).await);
+    assert_eq!(event(&mut b, "typing").await["handle"], json!(ada.handle));
+    let sent = ada.write_to(&bob, "psst").await;
+    let got = event(&mut b, "message").await;
+    assert_eq!(got["message"]["id"], json!(sent.id));
+    assert_eq!(got["user"]["handle"], json!(ada.handle));
+    let (key, body) = (got["public_key"].as_str().unwrap(), got["message"]["body"].as_str().unwrap());
+    assert_eq!(chat::open(&bob.key, key, false, body).as_deref(), Some("psst"));
+    // The sender's other devices get it too, filed under the other person.
+    assert_eq!(event(&mut a, "message").await["user"]["handle"], json!(bob.handle));
+    let _: Done = bob.send("PUT", &format!("/v1/chats/{}/read", ada.handle), json!({ "last": sent.id })).await;
+    assert_eq!(event(&mut b, "read").await["handle"], json!(ada.handle));
+    let _: Done = ada.act("DELETE", &format!("/v1/messages/{}", sent.id)).await;
+    assert_eq!(event(&mut b, "unsent").await["id"], json!(sent.id));
+
+    // A stranger can't make someone's app say they're typing, and hears nothing.
+    assert!(other.say(&json!({ "typing": bob.handle }).to_string()).await);
+    let quiet = tokio::time::timeout(std::time::Duration::from_millis(1500), event(&mut b, "typing")).await;
+    assert!(quiet.is_err(), "typing reached someone who isn't a friend");
+    assert_eq!(event(&mut other, "hello").await["online"], json!([]));
+    let heard = tokio::time::timeout(std::time::Duration::from_millis(300), other.next()).await;
+    assert!(heard.is_err(), "a stranger heard {heard:?}");
+}
+
+#[tokio::test]
+async fn followers_see_who_is_online() {
+    let (ada, bob) = (user("ada").await, user("bob").await);
+    let _: Toggled = ada.act("PUT", &format!("/v1/users/{}/follow", bob.handle)).await;
+    let (mut a, mut b) = (ada.live().await, bob.live().await);
+    let state = |event: &Value| (event["handle"].as_str().unwrap().to_owned(), event["online"].as_bool().unwrap());
+    let is = |online: bool| (bob.handle.clone(), online);
+    assert_eq!(state(&event(&mut a, "presence").await), is(true));
+    // Bob doesn't follow Ada, so he isn't told about her.
+    assert_eq!(event(&mut b, "hello").await["online"], json!([]));
+
+    // A second device changes nothing until both are gone.
+    let phone = bob.live().await;
+    phone.close().await;
+    let _: Done = bob.send("PUT", "/v1/me/online", json!({ "on": false })).await;
+    assert_eq!(state(&event(&mut a, "presence").await), is(false));
+    assert!(!bob.get::<Me>("/v1/me").await.show_online);
+    let _: Done = bob.send("PUT", "/v1/me/online", json!({ "on": true })).await;
+    assert_eq!(state(&event(&mut a, "presence").await), is(true));
+    b.close().await;
+    assert_eq!(state(&event(&mut a, "presence").await), is(false));
+
+    // Following someone who is already online shows it straight away, and
+    // blocking takes it away.
+    let _back = bob.live().await;
+    assert_eq!(state(&event(&mut a, "presence").await), is(true));
+    let _: Toggled = ada.act("DELETE", &format!("/v1/users/{}/follow", bob.handle)).await;
+    let _: Toggled = ada.act("PUT", &format!("/v1/users/{}/follow", bob.handle)).await;
+    assert_eq!(state(&event(&mut a, "presence").await), is(true));
+    let _: Toggled = bob.act("PUT", &format!("/v1/users/{}/block", ada.handle)).await;
+    assert_eq!(state(&event(&mut a, "presence").await), is(false));
 }
 
 #[tokio::test]
@@ -556,10 +745,10 @@ async fn write_limit_stops_floods() {
             break code(&reply);
         }
         accepted += 1;
-        assert!(accepted <= 40, "the limit never triggered");
+        assert!(accepted <= 90, "the limit never triggered");
     };
-    assert_eq!((code.as_str(), accepted), ("rate_limited", 40));
-    assert_eq!(ada.get::<Me>("/v1/me").await.display_name, "n39", "the refused change was rolled back");
+    assert_eq!((code.as_str(), accepted), ("rate_limited", 90));
+    assert_eq!(ada.get::<Me>("/v1/me").await.display_name, "n89", "the refused change was rolled back");
 }
 
 #[tokio::test]
@@ -589,6 +778,12 @@ async fn costs_stay_within_budget() {
     report.push(("recent", cost(&ada.raw("GET", "/v1/feed/recent", None).await), 400, 0));
     report.push(("clips", cost(&ada.raw("GET", "/v1/feed/clips", None).await), 400, 0));
     report.push(("search", cost(&ada.raw("GET", "/v1/search/posts?q=budget", None).await), 500, 0));
+    let _: Toggled = bob.act("PUT", &format!("/v1/users/{}/follow", ada.handle)).await;
+    let body = chat::seal(&ada.key, &bob.key.public_key(), "how much does this cost").unwrap();
+    let to_bob = format!("/v1/chats/{}", bob.handle);
+    report.push(("message", cost(&ada.raw("POST", &to_bob, Some(json!({ "body": body }))).await), 60, 8));
+    report.push(("chat", cost(&bob.raw("GET", &format!("/v1/chats/{}", ada.handle), None).await), 120, 0));
+    report.push(("chats", cost(&bob.raw("GET", "/v1/chats", None).await), 60, 0));
     for (name, (read, written), max_read, max_written) in &report {
         println!("COST {name}: {read} rows read, {written} rows written");
         assert!(read <= max_read && written <= max_written, "{name} costs {read} reads, {written} writes");

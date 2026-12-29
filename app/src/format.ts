@@ -1,6 +1,7 @@
 import { h, svg, type Child } from "./dom";
 import { openLink } from "./api";
 import { toast } from "./dom";
+import { isOnline } from "./live";
 import type { User } from "./types";
 
 const short = new Intl.DateTimeFormat("en", { day: "numeric", month: "short" });
@@ -15,6 +16,18 @@ export function time(seconds: number): HTMLElement {
     age < 60 ? "now" : age < 3600 ? `${Math.floor(age / 60)}m` : age < 86400 ? `${Math.floor(age / 3600)}h`
     : age < 604800 ? `${Math.floor(age / 86400)}d` : short.format(seconds * 1000);
   return h("time", { datetime: new Date(seconds * 1000).toISOString(), title: fullTime(seconds) }, text);
+}
+
+const hours = new Intl.DateTimeFormat("en", { timeStyle: "short" });
+const weekday = new Intl.DateTimeFormat("en", { weekday: "long" });
+const date = new Intl.DateTimeFormat("en", { weekday: "short", day: "numeric", month: "long" });
+export const clock = (seconds: number) => hours.format(seconds * 1000);
+/** "Today", "Yesterday", a weekday, or the date. */
+export function day(seconds: number): string {
+  const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+  const then = new Date(seconds * 1000); then.setHours(0, 0, 0, 0);
+  const days = Math.round((midnight.getTime() - then.getTime()) / 86400000);
+  return days <= 0 ? "Today" : days === 1 ? "Yesterday" : days < 7 ? weekday.format(then) : date.format(then);
 }
 
 /** What a link shows: always the real site, written so that look-alike letters
@@ -71,7 +84,10 @@ export function avatar(user: Pick<User, "handle">): SVGElement {
   const { id, fill } = paint(user.handle);
   const letter = svg("text", { x: 24, y: 31.500 });
   letter.textContent = /[a-z]/i.exec(user.handle)?.[0]?.toUpperCase() ?? "·";
-  return svg("svg", { viewBox: "0 0 48 48", class: "avatar", "aria-hidden": "true" }, fill, svg("rect", { width: 48, height: 48, fill: `url(#${id})` }), letter);
+  // The dot sits on the edge of the circle and shows only while they're online.
+  return svg("svg", { viewBox: "0 0 48 48", class: `avatar${isOnline(user.handle) ? " online" : ""}`, "data-user": user.handle, "aria-hidden": "true" }, fill,
+    svg("rect", { width: 48, height: 48, rx: 24, fill: `url(#${id})` }), letter,
+    svg("g", { class: "dot" }, svg("circle", { class: "wave", cx: 41, cy: 41, r: 6 }), svg("circle", { cx: 41, cy: 41, r: 7 })));
 }
 
 /** The wide picture behind a profile, in the same colours. */

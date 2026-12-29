@@ -82,7 +82,9 @@ pub fn http_builder() -> reqwest::ClientBuilder {
 
 pub struct ApiClient {
     http: reqwest::Client,
-    origin: Url,
+    /// For live connections, which stay open and need HTTP/1.1.
+    pub(crate) live: reqwest::Client,
+    pub(crate) origin: Url,
     host: String,
     /// Seconds the server's clock is ahead of ours.
     clock_offset: AtomicI64,
@@ -108,7 +110,13 @@ impl ApiClient {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|_| config("The network couldn't be set up."))?;
-        Ok(Self { http, origin, host, clock_offset: AtomicI64::new(0) })
+        let live = http_builder()
+            .http1_only()
+            .connect_timeout(Duration::from_secs(8))
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|_| config("The network couldn't be set up."))?;
+        Ok(Self { http, live, origin, host, clock_offset: AtomicI64::new(0) })
     }
 
     pub fn host(&self) -> &str {

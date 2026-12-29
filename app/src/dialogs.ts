@@ -3,7 +3,7 @@ import { busy, h, icon, svg, toast, type Child } from "./dom";
 import { avatar } from "./format";
 import { pagedList } from "./list";
 import { embed, patch, postCard } from "./post";
-import { state } from "./state";
+import { calm, state } from "./state";
 import type { EmbeddedPost, FeedItem, NewPost, Post } from "./types";
 
 export function dialog(title: string, body: Child, options: { kind?: "wide" | "comments"; onclose?: () => void } = {}): HTMLDialogElement {
@@ -15,7 +15,8 @@ export function dialog(title: string, body: Child, options: { kind?: "wide" | "c
   let pressed = false;
   el.addEventListener("pointerdown", (e) => (pressed = e.target === el));
   el.addEventListener("click", (e) => { if (pressed && e.target === el) el.dispatchEvent(new Event("cancel", { cancelable: true })) && el.close(); });
-  el.addEventListener("close", () => { el.remove(); options.onclose?.(); });
+  // It fades out after closing. `inert` keeps clicks from landing on it meanwhile.
+  el.addEventListener("close", () => { el.inert = true; setTimeout(() => el.remove(), calm.matches ? 0 : 200); options.onclose?.(); });
   document.body.append(el);
   el.showModal();
   return el;

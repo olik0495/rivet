@@ -1,5 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
-import type { AppError, Info, Loaded, Me, Read, Update, Write } from "./types";
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type { AppError, ChatMessage, Info, LiveEvent, Loaded, Me, Read, Update, Write } from "./types";
 
 export const info = () => invoke<Info>("info");
 export const resume = () => invoke<Loaded<Me> | null>("resume");
@@ -14,6 +14,14 @@ export const deleteAccount = (confirmHandle: string) => invoke<void>("delete_acc
 export const demoLogin = (account: number) => invoke<Loaded<Me>>("demo_login", { account });
 export const read = <T>(request: Read) => invoke<Loaded<T>>("read", { request });
 export const write = <T>(request: Write) => invoke<T>("write", { request });
+export const sendMessage = (handle: string, text: string) => invoke<ChatMessage>("send_message", { handle, text });
+export const typing = (handle: string) => invoke<void>("typing", { handle });
+export const liveStop = () => invoke<void>("live_stop");
+export function liveStart(hear: (event: LiveEvent) => void): Promise<void> {
+  const events = new Channel<LiveEvent>();
+  events.onmessage = hear;
+  return invoke<void>("live_start", { events });
+}
 export const checkClip = (url: string) => invoke<string>("check_clip", { url });
 export const checkUpdate = (force: boolean) => invoke<Update | null>("check_update", { force });
 export const installUpdate = () => invoke<void>("install_update");

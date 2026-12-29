@@ -3,6 +3,7 @@ import { changePassword, dialog, field, menu, report, type MenuItem } from "../d
 import { busy, h, icon, toast } from "../dom";
 import { avatar, banner, number, rich } from "../format";
 import { empty, loader, pagedList } from "../list";
+import { forget } from "../live";
 import { block } from "../post";
 import { back, refresh, type View } from "../router";
 import { state } from "../state";
@@ -29,12 +30,17 @@ function editProfile(): void {
   }, field("Name", name), field("Bio", bio, "Up to 160 characters."), error, h("div", { class: "row end" }, h("button", { class: "button", type: "submit" }, "Save"))));
 }
 
-function followButton(profile: Profile, followers: HTMLElement): HTMLElement {
+function followButton(profile: Profile, followers: HTMLElement): HTMLElement[] {
+  const chat = h("a", { class: "round chat-button", href: `#/chat/${profile.handle}`, "aria-label": "Chat", title: "Chat" }, icon("chats"));
   const button = h("button", { class: "button", onclick: busy(async () => {
     try {
       const result = await write<Toggled>({ kind: "follow", handle: profile.handle, on: !profile.viewer_follows });
       profile.viewer_follows = result.active;
       followers.textContent = number(result.count);
+      followers.nextSibling!.textContent = result.count === 1 ? " follower" : " followers";
+      if (!result.active) forget(profile.handle);
+      button.classList.add("bump");
+      setTimeout(() => button.classList.remove("bump"), 400);
       draw();
     } catch (e) { toast(asError(e).message); }
   }) });
@@ -42,9 +48,10 @@ function followButton(profile: Profile, followers: HTMLElement): HTMLElement {
     button.textContent = profile.viewer_follows ? "Following" : profile.follows_viewer ? "Follow back" : "Follow";
     button.classList.toggle("quiet", profile.viewer_follows);
     button.setAttribute("aria-pressed", String(profile.viewer_follows));
+    chat.hidden = !(profile.viewer_follows && profile.follows_viewer);
   };
   draw();
-  return button;
+  return [chat, button];
 }
 
 function unblock(handle: string): HTMLElement {
@@ -67,7 +74,7 @@ function head(p: Profile): HTMLElement {
     ? [h("button", { class: "button quiet", onclick: editProfile }, "Edit profile"), h("a", { class: "round", href: "#/settings", "aria-label": "Settings" }, icon("settings"))]
     : [p.viewer_blocks ? unblock(p.handle) : p.blocks_viewer || p.suspended ? null : followButton(p, followers), more];
   return h("section", { class: "profile" }, banner(p), h("div", { class: "row" }, avatar(p), h("span", { class: "grow" }), actions),
-    h("h2", null, p.display_name), h("p", { class: "handle" }, `@${p.handle}`, p.follows_viewer ? h("span", { class: "tag" }, "Follows you") : null),
+    h("h2", null, p.display_name), h("p", { class: "handle" }, `@${p.handle}`, h("span", { class: "tag on" }, "Online"), p.follows_viewer ? h("span", { class: "tag" }, "Follows you") : null),
     p.bio ? h("p", { class: "body" }, rich(p.bio)) : null,
     h("p", { class: "counts" }, h("span", null, h("strong", null, number(p.posts)), p.posts === 1 ? " post" : " posts"), h("a", { href: `#/u/${p.handle}/following` }, h("strong", null, number(p.following)), " following"),
       h("a", { href: `#/u/${p.handle}/followers` }, followers, p.followers === 1 ? " follower" : " followers")),

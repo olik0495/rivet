@@ -5,6 +5,8 @@ pub const MAX_NAME_CHARS: usize = 40;
 pub const MAX_BIO_CHARS: usize = 160;
 pub const MAX_CREDIT_CHARS: usize = 120;
 pub const MAX_REPORT_CHARS: usize = 300;
+/// Counted before encryption, so only the app can check it.
+pub const MAX_MESSAGE_CHARS: usize = 1000;
 pub const MIN_HANDLE: usize = 3;
 pub const MAX_HANDLE: usize = 20;
 
@@ -92,6 +94,19 @@ pub fn credit(input: &str) -> Result<String, &'static str> {
 
 pub fn report_detail(input: &str) -> Result<String, &'static str> {
     text(input, MAX_REPORT_CHARS, "Report details can be up to 300 characters.")
+}
+
+/// What the sender's device encrypts. The server never sees this text.
+pub fn message(input: &str) -> Result<String, &'static str> {
+    let body = text(input, MAX_MESSAGE_CHARS, "Messages can be up to 1,000 characters.")?;
+    if body.is_empty() { Err("Write something first.") } else { Ok(body) }
+}
+
+/// Whether this could be an encrypted message: base64url of a 24-byte nonce,
+/// a 16-byte tag and 1 to 4,000 bytes of text.
+pub fn sealed_message(body: &str) -> bool {
+    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+    body.len() <= 6000 && URL_SAFE_NO_PAD.decode(body).is_ok_and(|bytes| (41..=4040).contains(&bytes.len()))
 }
 
 #[cfg(test)]

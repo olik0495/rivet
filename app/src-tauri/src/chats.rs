@@ -1,0 +1,87 @@
+//! Turns encrypted chat messages into text for the interface, and back. Saved
+//! copies stay encrypted: only what's on screen is ever readable.
+use crate::{Res, State, requests::Read};
+use rivet_client::{ClientError, Keypair, chat};
+use rivet_types::api::{Conversation, Message, NewMessage};
+use serde_json::{Value, json};
+use std::{collections::HashMap, sync::Mutex};
+
+/// The public keys of people the user chats with, by handle.
+#[derive(Default)]
+pub struct Peers(Mutex<HashMap<String, String>>);
+
+impl Peers {
+    fn learn(&self, handle: &str, public_key: &str) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(handle.to_owned(), public_key.to_owned());
+    }
+    fn get(&self, handle: &str) -> Option<String> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).get(handle).cloned()
+    }
+    pub fn clear(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+}
+
+/// `text` is null when a message can't be read.
+fn shown(key: &Keypair, peer: &str, public_key: &str, message: &Value) -> Value {
+    let mine = message["from"].as_str() != Some(peer);
+    let text = message["body"].as_str().and_then(|body| chat::open(key, public_key, mine, body));
+    json!({ "id": message["id"], "mine": mine, "text": text, "created_at": message["created_at"] })
+}
+
+/// Reads the messages in one chat or one row of the chat list.
+fn unlock(state: &State, key: &Keypair, entry: &mut Value) {
+    let (Some(peer), Some(public_key)) = (
+        entry["user"]["handle"].as_str().map(str::to_owned),
+        entry.as_object_mut().and_then(|e| e.remove("public_key")).and_then(|k| k.as_str().map(str::to_owned)),
+    ) else {
+        return;
+    };
+    state.peers.learn(&peer, &public_key);
+    for field in ["last", "message"] {
+        if entry[field].is_object() {
+            entry[field] = shown(key, &peer, &public_key, &entry[field]);
+        }
+    }
+    if let Some(items) = entry.get_mut("items").and_then(Value::as_array_mut) {
+        for item in items {
+            *item = shown(key, &peer, &public_key, item);
+        }
+    }
+}
+
+pub fn read_answer(state: &State, key: &Keypair, request: &Read, data: &mut Value) {
+    match request {
+        Read::Chat { .. } => unlock(state, key, data),
+        Read::Chats => {
+            for entry in data["items"].as_array_mut().into_iter().flatten() {
+                unlock(state, key, entry);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn read_event(state: &State, key: &Keypair, event: &mut Value) {
+    if event["type"] == "message" {
+        unlock(state, key, event);
+    }
+}
+
+#[tauri::command]
+pub async fn send_message(state: tauri::State<'_, State>, handle: String, text: String) -> Res<Value> {
+    let key = state.key().await?;
+    let handle = rivet_types::validate::handle(&handle).map_err(|m| ClientError::new("invalid", m))?;
+    let path = format!("/v1/chats/{handle}");
+    let public_key = match state.peers.get(&handle) {
+        Some(known) => known,
+        None => {
+            let talk: Conversation = state.api.get(&key, &path).await?;
+            state.peers.learn(&handle, &talk.public_key);
+            talk.public_key
+        }
+    };
+    let body = chat::seal(&key, &public_key, &text)?;
+    let sent: Message = state.api.call(&key, "POST", &path, Some(&NewMessage { body })).await?;
+    Ok(shown(&key, &handle, &public_key, &json!(sent)))
+}

@@ -42,6 +42,14 @@ export function loader<T>(request: Read, draw: (data: T, reload: () => void) => 
   return box;
 }
 
+/** Lets a new row come in, a moment after the one before it. */
+export function arrive(node: Node, place = 0): void {
+  if (!(node instanceof HTMLElement)) return;
+  node.style.setProperty("--place", String(Math.min(place, 9)));
+  node.classList.add("fresh");
+  node.addEventListener("animationend", (e) => { if (e.target === node) node.classList.remove("fresh"); });
+}
+
 export interface List extends HTMLElement { reload(): void; prepend(node: Node): void }
 
 /** An endless list. The next page loads shortly before the end is reached. */
@@ -75,10 +83,12 @@ export function pagedList<T>(options: {
       if (first) { items.replaceChildren(); options.first?.(loaded.data.items); }
       const note = staleNote(loaded, () => box.reload());
       if (note) items.append(note);
-      for (const item of loaded.data.items) {
+      loaded.data.items.forEach((item, i) => {
         const node = options.draw(item);
-        if (node) items.append(node);
-      }
+        if (!node) return;
+        if (first) arrive(node, i);
+        items.append(node);
+      });
       cursor = loaded.stale ? null : loaded.data.next;
       foot.replaceChildren();
       if (!items.querySelector(":scope > :not(.note)") && cursor === null) foot.append(options.empty());
@@ -93,7 +103,7 @@ export function pagedList<T>(options: {
   }
 
   box.reload = () => { cursor = null; items.replaceChildren(); void load(); };
-  box.prepend = (node) => { items.prepend(node); foot.querySelector(".state")?.remove(); };
+  box.prepend = (node) => { arrive(node); items.prepend(node); foot.querySelector(".state")?.remove(); };
   void load();
   return box;
 }

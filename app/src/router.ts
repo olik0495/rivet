@@ -15,23 +15,29 @@ export const path = () => location.hash.slice(1) || "/home";
 
 export function startRouter(scroller: HTMLElement, place: HTMLElement, draw: Render, onchange: (path: string) => void): void {
   main = scroller; slot = place; render = draw; changed = onchange; current = null; kept.clear();
-  show(history.state?.key ?? 0, false);
+  show(history.state?.key ?? 0, false, "swap");
 }
 
 export function go(to: string, replace = false): void {
   if (to === path() && !replace) { main.scrollTo({ top: 0 }); refresh(); return; }
+  const before = path();
   const key = replace ? (current?.key ?? 0) : (current?.key ?? 0) + 1;
   history[replace ? "replaceState" : "pushState"]({ key }, "", `#${to}`);
-  show(key, false);
+  show(key, false, replace || (ROOTS.has(root(to)) && ROOTS.has(root(before))) ? "swap" : "forward");
 }
 
 export function refresh(): void {
-  if (current) { kept.delete(current.key); show(current.key, false); }
+  if (current) { kept.delete(current.key); show(current.key, false, "still"); }
 }
 
 export const back = () => (current && current.key > 0 ? history.back() : go("/home", true));
 
-function show(key: number, restore: boolean): void {
+/** The screens in the menu. Going between them is a fade, going into something slides. */
+const ROOTS = new Set(["home", "explore", "clips", "chats", "settings"]);
+const root = (to: string) => to.split(/[/?]/)[1] ?? "home";
+type Move = "swap" | "forward" | "back" | "still";
+
+function show(key: number, restore: boolean, move: Move): void {
   if (current) {
     kept.set(current.key, { view: current.view, top: main.scrollTop });
     current.view.leave?.();
@@ -41,6 +47,7 @@ function show(key: number, restore: boolean): void {
   const [route = "", query = ""] = path().split("?");
   const view = saved?.view ?? render(route.split("/").filter(Boolean).map(decodeURIComponent), new URLSearchParams(query));
   current = { key, path: path(), view };
+  slot.dataset.move = move;
   slot.replaceChildren(view.node);
   document.title = `${view.title} · Rivet`;
   main.scrollTop = saved?.top ?? 0;
@@ -51,7 +58,7 @@ function show(key: number, restore: boolean): void {
   if (heading && !main.contains(document.activeElement)) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
 }
 
-addEventListener("popstate", (e) => { if (main) show(e.state?.key ?? 0, true); });
+addEventListener("popstate", (e) => { if (main) { const key = e.state?.key ?? 0; show(key, true, key < (current?.key ?? 0) ? "back" : "forward"); } });
 document.addEventListener("click", (e) => {
   const link = (e.target as Element).closest?.("a[href^='#/']");
   if (!link || e.defaultPrevented) return;

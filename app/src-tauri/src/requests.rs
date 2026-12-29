@@ -1,6 +1,6 @@
 //! Everything the interface may ask the server for. The web side names an
 //! operation; only this file decides which address that becomes.
-use rivet_types::api::{AdminAction, EditProfile, NewPost, NewReport, ResolveReport};
+use rivet_types::api::{AdminAction, EditProfile, NewPost, NewReport, ResolveReport, Seen, ShowOnline};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -29,6 +29,9 @@ pub enum Read {
     SearchUsers { q: String },
     Blocks { cursor: Option<i64> },
     Reports { cursor: Option<i64> },
+    Friends { cursor: Option<i64> },
+    Chats,
+    Chat { handle: String, cursor: Option<i64> },
 }
 
 #[derive(Debug, Deserialize)]
@@ -45,6 +48,9 @@ pub enum Write {
     ResolveReport { id: i64, action: AdminAction },
     RemovePost { id: i64 },
     Suspend { handle: String, on: bool },
+    SeenChat { handle: String, last: i64 },
+    Unsend { id: i64 },
+    ShowOnline { on: bool },
 }
 
 fn encode(text: &str) -> String {
@@ -87,6 +93,9 @@ impl Read {
             Read::SearchUsers { q } => format!("/v1/search/users?q={}", encode(q)),
             Read::Blocks { cursor } => page("/v1/blocks".into(), *cursor),
             Read::Reports { cursor } => page("/v1/admin/reports".into(), *cursor),
+            Read::Friends { cursor } => page("/v1/friends".into(), *cursor),
+            Read::Chats => "/v1/chats".into(),
+            Read::Chat { handle, cursor } => page(format!("/v1/chats/{}", seg(handle)), *cursor),
         }
     }
 
@@ -114,6 +123,13 @@ impl Write {
                 Some(serde_json::to_value(ResolveReport { action: *action })?),
             ),
             Write::RemovePost { id } => ("DELETE", format!("/v1/admin/posts/{id}"), None),
+            Write::SeenChat { handle, last } => {
+                ("PUT", format!("/v1/chats/{}/read", seg(handle)), Some(serde_json::to_value(Seen { last: *last })?))
+            }
+            Write::Unsend { id } => ("DELETE", format!("/v1/messages/{id}"), None),
+            Write::ShowOnline { on } => {
+                ("PUT", "/v1/me/online".into(), Some(serde_json::to_value(ShowOnline { on: *on })?))
+            }
             Write::Suspend { handle, on } => (toggle(*on), format!("/v1/admin/users/{}/suspended", seg(handle)), None),
         })
     }

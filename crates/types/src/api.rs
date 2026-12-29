@@ -19,6 +19,59 @@ pub struct Me {
     /// False for accounts from v0.1.0 that only have a key so far.
     #[serde(default)]
     pub has_password: bool,
+    /// Whether followers may see when this account is online.
+    #[serde(default)]
+    pub show_online: bool,
+}
+
+/// `body` is encrypted between the two people. See `rivet_client::chat`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Message {
+    pub id: i64,
+    /// The sender's handle.
+    pub from: String,
+    pub body: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewMessage {
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Seen {
+    /// The newest message that was on screen.
+    pub last: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShowOnline {
+    pub on: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Chat {
+    pub user: UserSummary,
+    pub public_key: String,
+    /// False when they no longer follow each other. Old messages stay.
+    pub can_chat: bool,
+    pub unread: i64,
+    /// Empty when every message was deleted.
+    pub last: Option<Message>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Conversation {
+    pub user: UserSummary,
+    pub public_key: String,
+    pub can_chat: bool,
+    /// Newest first.
+    pub items: Vec<Message>,
+    pub next: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

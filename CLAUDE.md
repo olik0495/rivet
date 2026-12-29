@@ -7,6 +7,7 @@ Microblog and vertical clips. Tauri 2 app, Rust Worker, D1. Setup, deployment an
 - `crates/types`: request and response types, validation, and the text that gets signed. Used by both sides.
 - `crates/client`: signed API client, password login (`password.rs`) and the encrypted backup file. `crates/e2e`: API tests.
 - `backend/src`: the Worker. `lib.rs` lists every route. `media.rs` has the `MediaStorage` trait for a future upload host.
+- `backend/src/hub.rs`: the Durable Object with all live connections (chat, typing, online dot). It keeps nothing: save to D1 first, then `Live(env).push(..)`, and never fail a request because a push failed. `chat.rs` has the routes.
 - `migrations`: D1 schema, counters and limits. Never edit a migration that has been deployed; add a new one.
 - `app/src`: TypeScript UI without a framework. `styles.css` holds the whole look: true black, one coral accent (`--hot`), sidebar on wide windows and a bottom bar under 700px. `inline.ts` plays videos in feeds, `views/clips.ts` the full-screen ones. `app/src-tauri/src`: keys, cache, signing, API calls, updates.
 - `app/src-tauri/gen/android`: the Android project. `MainActivity.kt` handles screen edges, the keyboard and the back button. It's edited by hand: don't run `tauri android init` again without checking the diff.
@@ -33,6 +34,9 @@ Before a commit, run formatting, both clippy runs and the tests for whatever cha
 - Only one video plays at a time, always muted at first, and videos off screen are unloaded.
 - UI text goes through `h()` and `rich()`, never `innerHTML`.
 - Password login: Argon2id splits the password into a check value (stored as a keyed hash) and a key that unlocks `users.vault`. The server must never receive the password or the unlocking key. The salt is the username, so usernames can't change. v0.1.0 accounts have no password (`has_password` is false) and v0.1.0 apps still sign up without one: keep both working.
+- Chat: `crates/client/src/chat.rs` encrypts, `app/src-tauri/src/chats.rs` turns messages into text for the UI. The cache holds only encrypted messages, and the server must never see text. Only people who follow each other can write (`chat::friends`).
+- `app/src/live.ts` holds who is online and the chat list. A dot is drawn by `avatar()`; call `markOnline` for screens that were kept in memory.
+- Animations live in one block in `styles.css` ("Movement"). They only use transform and opacity, and reduced motion switches all of them off.
 - The UI says "username"; the code and the API say `handle`.
 - The UI never sees the private key and never picks an API path: `read` and `write` in `requests.rs` map names to paths.
 - Desktop-only code, such as the updater, sits behind `#[cfg(desktop)]` and a target-specific dependency.

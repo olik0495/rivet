@@ -1,6 +1,6 @@
-import { asError, checkUpdate, deleteAccount, installUpdate, logout } from "../api";
+import { asError, checkUpdate, deleteAccount, installUpdate, logout, write } from "../api";
 import { backup, changePassword, confirm, dialog, field } from "../dialogs";
-import { busy, h } from "../dom";
+import { busy, h, toast } from "../dom";
 import { external } from "../format";
 import { page, refresh, type View } from "../router";
 import { APP, state } from "../state";
@@ -40,12 +40,20 @@ export function settings(left: () => void): View {
   }) }, "Check for updates");
   const section = (title: string, text: string, ...actions: HTMLElement[]) =>
     h("section", { class: "setting" }, h("h2", null, title), h("p", null, text), h("div", { class: "row wrap" }, actions));
+  const visible = h("input", { type: "checkbox", role: "switch", checked: state.me?.show_online !== false, onchange: async () => {
+    const on = visible.checked;
+    visible.disabled = true;
+    try { await write({ kind: "show_online", on }); state.me!.show_online = on; }
+    catch (e) { visible.checked = !on; toast(asError(e).message); }
+    visible.disabled = false;
+  } });
   // Unknown (an old saved copy) counts as set: the server decides either way.
   const locked = state.me?.has_password !== false;
   const node = page("Settings",
     section("Password", locked ? "You need it, with your username, to log in on another device." : "Set one to log in on other devices with your username.",
       h("button", { class: locked ? "button quiet" : "button", onclick: () => changePassword(refresh) }, locked ? "Change password" : "Set a password")),
     section("Backup file", "Optional. It lets you back in if you forget your password.", h("button", { class: "button quiet", onclick: () => backup() }, "Save a backup file")),
+    section("Online status", "A green dot shows your followers when you have Rivet open.", h("label", { class: "switch" }, visible, h("span", null, "Show when I'm online"))),
     section("Privacy", "Blocked accounts can't see your posts or interact with you.", h("a", { class: "button quiet", href: "#/blocked" }, "Blocked accounts")),
     state.me?.is_admin ? section("Moderation", "Review reports from the community.", h("a", { class: "button quiet", href: "#/moderation" }, "Open reports")) : null,
     section(`${APP} ${state.info.version}`, `Connected to ${state.info.server}. Clips play straight from the sites that host them, and those sites can see your IP address.`, check,

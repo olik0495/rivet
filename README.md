@@ -1,6 +1,6 @@
 # Rivet
 
-A small microblog with a feed of vertical clips, for Windows, Linux and Android. You log in with a username and password. Behind the scenes each account is an Ed25519 key, which the server only stores locked with that password. The app is Tauri 2 (Rust and TypeScript), the server is a Rust Cloudflare Worker with a D1 database, and everything runs on free plans that need no credit card.
+A small microblog with a feed of vertical clips and private chat, for Windows, Linux and Android. You log in with a username and password. Behind the scenes each account is an Ed25519 key, which the server only stores locked with that password. The app is Tauri 2 (Rust and TypeScript), the server is a Rust Cloudflare Worker with a D1 database, and everything runs on free plans that need no credit card.
 
 ## Run it locally
 
@@ -112,7 +112,10 @@ Rivet also needs a system keyring, such as GNOME Keyring or KWallet. It won't st
 - Signed reads expire after about a minute, but only logins and changes use a stored single-use code. Storing one for every read would use up the daily write limit.
 - The Windows installer has no paid certificate, so SmartScreen warns about it.
 - Android updates are installed by hand. Google is extending [developer verification](https://developer.android.com/developer-verification) to apps shared outside Play, so check its rules before each Android release.
-- No iOS, macOS, direct messages, notifications or video uploads.
+- **Chat is encrypted between two accounts' keys**, which never change. Someone who steals an account's key can read its old chats, and a dishonest server could hand out a wrong public key without the app noticing. Moderators can't read chats.
+- **New chat messages only show while Rivet is open.** There are no push notifications.
+- Chat and the green dots use one Durable Object (`backend/src/hub.rs`). The free plan allows it 100,000 requests a day. When it's unavailable, messages are still saved and show up on the next visit to Chats.
+- No iOS, macOS, push notifications or video uploads.
 
 ## Licence
 

@@ -2,6 +2,8 @@
 // nothing a user writes can become markup.
 export type Child = Node | string | number | null | undefined | false | Child[];
 type Props = Record<string, unknown>;
+import { avatar } from "./format";
+import type { User } from "./types";
 
 export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props?: Props | null, ...children: Child[]): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
@@ -53,6 +55,8 @@ const ICONS = {
   play: ["M7.500 5.300v13.400a.8.800 0 0 0 1.200.7l10.800-6.700a.8.800 0 0 0 0-1.400L8.700 4.600a.8.800 0 0 0-1.200.7z"],
   sound: ["M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a7.800 7.800 0 0 1 0 11"],
   muted: ["M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM16 9.500l5 5M21 9.500l-5 5"],
+  chats: ["M6.500 4.500h11a3 3 0 0 1 3 3v6.500a3 3 0 0 1-3 3h-5.700L7.500 20.500V17h-1a3 3 0 0 1-3-3V7.500a3 3 0 0 1 3-3zM8 9h8M8 12.500h5",
+    "M6.500 3.500h11a4 4 0 0 1 4 4v6.500a4 4 0 0 1-4 4h-5.300l-4.100 3.300a1 1 0 0 1-1.600-.8V18a4 4 0 0 1-4-4V7.500a4 4 0 0 1 4-4zM8 8a1 1 0 0 0 0 2h8a1 1 0 0 0 0-2zM8 11.500a1 1 0 0 0 0 2h5a1 1 0 0 0 0-2z"],
   text: ["M4.500 6h15M4.500 12h15M4.500 18h9"],
   send: ["M12 19.500v-15M5.500 11 12 4.500l6.500 6.500"],
 } as const;
@@ -81,10 +85,15 @@ export function busy(action: (event: Event) => Promise<unknown>) {
   };
 }
 
-export function toast(message: string): void {
-  const el = h("div", { class: "toast" }, message);
+/** With a link, the message can be opened with a tap. */
+export function toast(message: Child, open?: { href: string; user: User }): void {
+  const el = open ? h("a", { class: "toast letter", href: open.href }, avatar(open.user), h("div", null, message)) : h("div", { class: "toast" }, message);
   const box = document.getElementById("toasts")!;
   while (box.childElementCount > 2) box.firstElementChild!.remove();
   box.append(el);
-  setTimeout(() => el.remove(), Math.max(4000, message.length * 70));
+  el.addEventListener("click", () => el.remove());
+  setTimeout(() => {
+    el.classList.add("bye");
+    setTimeout(() => el.remove(), 220);
+  }, Math.max(4000, Math.min(9000, el.textContent!.length * 70)));
 }

@@ -1,7 +1,9 @@
 //! The app's core: keys, signing, API calls, the offline cache and updates. The
 //! interface in `app/src` only draws what these commands return.
 mod cache;
+mod chats;
 mod clips;
+mod live;
 mod requests;
 mod updates;
 mod vault;
@@ -31,6 +33,8 @@ pub struct State {
     key: RwLock<Option<Keypair>>,
     cache: Cache,
     vault: Vault,
+    line: live::Line,
+    peers: chats::Peers,
 }
 
 impl State {
@@ -241,6 +245,8 @@ async fn export_key(app: AppHandle, handle: String, passphrase: String) -> Res<b
 async fn logout(app: AppHandle) -> Res<()> {
     let state = app.state::<State>();
     in_vault(&app, Vault::delete).await?;
+    state.line.stop().await;
+    state.peers.clear();
     *state.key.write().await = None;
     state.cache.clear();
     Ok(())
@@ -263,11 +269,13 @@ async fn read(state: tauri::State<'_, State>, request: Read) -> Res<Loaded> {
     if state.key().await?.public_key() != key.public_key() {
         return Err(ClientError::new("logged_out", "Please log in."));
     }
-    match answer {
-        Ok(data) => Ok(fresh(&state, request.is_cacheable().then_some(&path), data)),
-        Err(e) if request.is_cacheable() => load_saved(&state, &path, e),
-        Err(e) => Err(e),
-    }
+    let mut loaded = match answer {
+        Ok(data) => fresh(&state, request.is_cacheable().then_some(&path), data),
+        Err(e) if request.is_cacheable() => load_saved(&state, &path, e)?,
+        Err(e) => return Err(e),
+    };
+    chats::read_answer(&state, &key, &request, &mut loaded.data);
+    Ok(loaded)
 }
 
 #[tauri::command]
@@ -362,6 +370,8 @@ pub fn run() {
                 key: RwLock::new(None),
                 cache: Cache::open(&data.join(format!("cache{profile}.db")))?,
                 vault: Vault::new(&profile),
+                line: live::Line::default(),
+                peers: chats::Peers::default(),
             });
             Ok(())
         });
@@ -379,6 +389,10 @@ pub fn run() {
         delete_account,
         read,
         write,
+        chats::send_message,
+        live::live_start,
+        live::live_stop,
+        live::typing,
         check_clip,
         check_update,
         install_update,
@@ -399,6 +413,10 @@ pub fn run() {
         delete_account,
         read,
         write,
+        chats::send_message,
+        live::live_start,
+        live::live_stop,
+        live::typing,
         check_clip,
         check_update,
         install_update,

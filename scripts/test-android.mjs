@@ -1,6 +1,7 @@
 // Uses the real debug app on a running emulator or connected phone.
 //   npm run test:android [-- --shots <folder>] [-- --apk <file>]
 // Build the app first: npm run android:debug
+import { execFileSync, spawn } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -25,7 +26,7 @@ const phone = new Phone(id);
 const drawn = () => phone.eval("await document.fonts.ready; await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))").catch(() => {});
 const shot = async (name) => { if (shots) { await drawn(); await sleep(900); await phone.shot(join(shots, `${name}.png`)); } };
 const keyboard = () => /mInputShown=true/.test(phone.shell("dumpsys input_method | grep mInputShown || true"));
-let backend, failed = false;
+let backend, friend, failed = false;
 
 try {
   phone.adb("install", "-r", apk);
@@ -102,7 +103,7 @@ try {
   await phone.until("location.hash === '' || location.hash === '#/home'", "back to the home screen");
   step("like, repost, and the back button closes menus and goes back");
   const wide = [];
-  for (const screen of ["/home", "/home/popular", "/explore/clips", "/clips", `/u/${uma}`, "/settings", "/p/1", "/search?q=bruno"]) {
+  for (const screen of ["/home", "/home/popular", "/explore/clips", "/clips", `/u/${uma}`, "/settings", "/chats", "/chat/bruno", "/p/1", "/search?q=bruno"]) {
     await phone.go(screen);
     await sleep(400);
     if (await phone.eval("return document.documentElement.scrollWidth > innerWidth || document.querySelector('#view').scrollWidth > innerWidth")) wide.push(screen);
@@ -113,6 +114,48 @@ try {
   await phone.click(".setting .button", "Check for updates");
   await phone.text("latest version", 20000);
   step("update check answers");
+
+  // Bruno is played by a small program on this computer.
+  const heard = [];
+  execFileSync("cargo", ["build", "-q", "-p", "rivet-e2e", "--example", "friend"], { cwd: root, stdio: "inherit" });
+  friend = spawn(join(root, "target", "debug", "examples", "friend"), ["http://127.0.0.1:8787", uma], { stdio: ["ignore", "pipe", "inherit"] });
+  friend.stdout.on("data", (text) => heard.push(...String(text).trim().split(/\s+/)));
+  const hears = async (word, from = 0) => {
+    for (let i = 0; i < 240 && !heard.slice(from).includes(word); i++) await sleep(250);
+    if (!heard.slice(from).includes(word)) throw new Error(`Bruno never saw "${word}", only: ${heard}`);
+  };
+  await hears("ready");
+  await phone.go("/u/bruno");
+  await phone.click(".profile .button", "Follow");
+  await phone.until("document.querySelector('.profile .avatar.online')", "Bruno's green dot");
+  await phone.text("Online");
+  await phone.text("2 followers");
+  await shot("10-online");
+  await phone.click(".chat-button");
+  await phone.text("Only the two of you can read this chat");
+  await phone.click(".talk-box textarea");
+  for (let i = 0; i < 20 && !keyboard(); i++) await sleep(250);
+  await sleep(700);
+  phone.shell("input text 'Hi%sBruno'");
+  await phone.until("document.querySelector('.talk-box textarea').value === 'Hi Bruno'", "the typed message");
+  check(keyboard() && await phone.eval("const r = document.querySelector('.talk-box .button').getBoundingClientRect(); return r.bottom <= innerHeight && r.top >= 0"), "the message box stays above the keyboard");
+  await phone.click(".talk-box .button");
+  await phone.until("!document.querySelector('.typing').hidden", "Bruno typing");
+  await phone.text("You said: Hi Bruno");
+  check(await phone.eval("const b = document.querySelector('.talk-scroll'); return b.scrollHeight - b.scrollTop - b.clientHeight < 4"), "a friend's dot, typing and answer arrive live, and the newest message is in view");
+  await shot("11-chat");
+  phone.shell("input keyevent BACK"); // hides the keyboard
+  await sleep(600);
+  await phone.go("/chats");
+  await phone.text("You said: Hi Bruno");
+  await shot("12-chats");
+  const before = heard.length;
+  phone.shell("input keyevent HOME");
+  await hears("offline", before);
+  phone.shell(`am start -W -n ${id}/.MainActivity`);
+  await hears("online", before);
+  friend.kill();
+  step("you go offline when you leave the app, and back online when you return");
 
   phone.shell("settings put system accelerometer_rotation 0; settings put system user_rotation 1");
   await phone.until("innerWidth > innerHeight", "the phone to turn");
@@ -138,6 +181,8 @@ try {
       await sleep(900);
     }
     await phone.until(only(target), `clip ${target + 1} to be the only one playing`, 30000);
+    // The clip starts while it's still gliding into place.
+    for (let i = 0; i < 20 && Math.abs((await place()) - target) > 0.02; i++) await sleep(150);
     if (Math.abs((await place()) - target) > 0.02) throw new Error(`A swipe stopped at ${await place()} instead of clip ${target + 1}`);
   };
   for (let n = 1; n < 4; n++) await swipe(0.7, 0.25, n);
@@ -210,6 +255,7 @@ check(await phone.eval("return document.hidden && [...document.querySelectorAll(
   try { phone.shell("settings put system user_rotation 0"); } catch { /* the phone is gone */ }
 } finally {
   await phone.close().catch(() => {});
+  friend?.kill();
   backend?.child.kill();
   await sleep(500);
   try { rmSync(state, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch { /* still locked; it's in the temp folder */ }

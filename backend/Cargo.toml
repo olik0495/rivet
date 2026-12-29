@@ -16,6 +16,8 @@ serde_json.workspace = true
 ed25519-dalek.workspace = true
 sha2.workspace = true
 hmac = "0.13"
+# Used by the code that `#[durable_object]` generates.
+wasm-bindgen = "0.2"
 worker = { version = "0.10", features = ["d1"] }
 
 [lints]

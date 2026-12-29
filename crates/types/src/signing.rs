@@ -1,5 +1,8 @@
 //! The exact text that gets signed, for logins and for every API request.
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use sha2::{Digest, Sha256};
 
 pub const HEADER_KEY: &str = "x-rivet-key";
@@ -20,8 +23,22 @@ pub fn decode<const N: usize>(text: &str) -> Option<[u8; N]> {
     URL_SAFE_NO_PAD.decode(text).ok()?.try_into().ok()
 }
 
+/// Decodes base64url of any length.
+pub fn decode_any(text: &str) -> Option<Vec<u8>> {
+    URL_SAFE_NO_PAD.decode(text).ok()
+}
+
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
 pub fn sha256_b64(bytes: &[u8]) -> String {
-    encode(&Sha256::digest(bytes))
+    encode(&sha256(bytes))
+}
+
+/// WebSocket handshakes want 16 random bytes in ordinary base64.
+pub fn websocket_key(nonce: &str) -> String {
+    STANDARD.encode(decode::<NONCE_BYTES>(nonce).unwrap_or_default())
 }
 
 /// The host is part of the signed text, so a request signed for one server is

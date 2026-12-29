@@ -28,6 +28,15 @@ database_name = "rivet"
 database_id = "af696421-7ea6-494e-934b-968878b80240"
 migrations_dir = "../migrations"
 
+# Holds the live connections for chat and the online dot. See src/hub.rs.
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Hub"]
+
 [[ratelimits]]
 name = "IP_LIMITER"
 namespace_id = "7401"

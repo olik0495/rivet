@@ -1,8 +1,10 @@
 //! Rivet API. Every route is listed in [`route`].
 mod auth;
+mod chat;
 mod db;
 mod error;
 mod feeds;
+mod hub;
 mod media;
 mod posts;
 mod safety;
@@ -11,7 +13,7 @@ mod users;
 use auth::{Incoming, Viewer};
 use db::Db;
 use error::{ApiError, Res};
-use rivet_types::api::{Challenge, ChallengeRequest, Done, Login, PasswordLogin, ResolveReport};
+use rivet_types::api::{Challenge, ChallengeRequest, Done, Login, PasswordLogin, ResolveReport, Seen, ShowOnline};
 use serde::Serialize;
 use worker::{Context, Env, Request, Response, ScheduleContext, ScheduledEvent, console_error, event};
 
@@ -22,6 +24,9 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> worker::Result<Resp
         Ok(response) => response,
         Err(error) => error.into_response()?,
     };
+    if response.status_code() == 101 {
+        return Ok(response); // an open live connection
+    }
     let headers = response.headers_mut();
     headers.set("cache-control", "no-store")?;
     headers.set("x-content-type-options", "nosniff")?;
@@ -107,6 +112,12 @@ async fn route(req: &mut Request, env: &Env, db: &Db) -> Res<Response> {
     // The same per account, for someone who spreads requests over addresses.
     brake(env, "KEY_LIMITER", &signed.public_key).await?;
     let me = Viewer::from_request(db, &incoming, signed).await?;
+    if (method, path.as_slice()) == ("GET", &["v1", "live"]) {
+        if req.headers().get("upgrade")?.is_none_or(|u| !u.eq_ignore_ascii_case("websocket")) {
+            return Err(ApiError::new(426, "upgrade", "This address is for live connections."));
+        }
+        return Ok(hub::Live(env).connect(me.id, &me.handle, me.show_online).await?);
+    }
     let response = signed_in(&incoming, method, &path, env, db, &me).await?;
     if me.has_unused_code() {
         // A successful change must have used up its single-use code.
@@ -123,6 +134,20 @@ async fn signed_in(incoming: &Incoming, method: &str, path: &[&str], env: &Env, 
         ("PUT", ["v1", "me"]) => json(users::edit(db, me, incoming.json()?).await?),
         ("DELETE", ["v1", "me"]) => done(users::delete(env, db, me, incoming.json()?).await?),
         ("PUT", ["v1", "me", "password"]) => done(users::set_password(env, db, me, incoming.json()?).await?),
+        ("PUT", ["v1", "me", "online"]) => {
+            let ShowOnline { on } = incoming.json()?;
+            done(users::set_show_online(env, db, me, on).await?)
+        }
+
+        ("GET", ["v1", "friends"]) => json(chat::friend_list(db, me, incoming.cursor()?).await?),
+        ("GET", ["v1", "chats"]) => json(chat::list(db, me).await?),
+        ("GET", ["v1", "chats", handle]) => json(chat::open(db, me, handle, incoming.cursor()?).await?),
+        ("POST", ["v1", "chats", handle]) => json(chat::send(env, db, me, handle, incoming.json()?).await?),
+        ("PUT", ["v1", "chats", handle, "read"]) => {
+            let Seen { last } = incoming.json()?;
+            done(chat::read(env, db, me, handle, last).await?)
+        }
+        ("DELETE", ["v1", "messages", message]) => done(chat::unsend(env, db, me, id(message)?).await?),
         ("GET", ["v1", "blocks"]) => json(users::blocks(db, me, incoming.cursor()?).await?),
 
         ("GET", ["v1", "feed", "home"]) => json(feeds::home(db, me, incoming.cursor()?).await?),
@@ -145,8 +170,8 @@ async fn signed_in(incoming: &Incoming, method: &str, path: &[&str], env: &Env, 
         ("GET", ["v1", "users", handle, "following"]) => {
             json(users::list(db, me, handle, users::List::Following, incoming.cursor()?).await?)
         }
-        ("PUT" | "DELETE", ["v1", "users", handle, "follow"]) => json(users::follow(db, me, handle, on).await?),
-        ("PUT" | "DELETE", ["v1", "users", handle, "block"]) => json(users::block(db, me, handle, on).await?),
+        ("PUT" | "DELETE", ["v1", "users", handle, "follow"]) => json(users::follow(env, db, me, handle, on).await?),
+        ("PUT" | "DELETE", ["v1", "users", handle, "block"]) => json(users::block(env, db, me, handle, on).await?),
 
         ("POST", ["v1", "posts"]) => json(posts::create(db, me, incoming.json()?).await?),
         ("GET", ["v1", "posts", post]) => json(feeds::thread(db, me, id(post)?).await?),

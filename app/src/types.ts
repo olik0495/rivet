@@ -1,6 +1,6 @@
 // Mirrors crates/types/src/api.rs.
 export interface User { handle: string; display_name: string }
-export interface Me extends User { bio: string; is_admin: boolean; suspended: boolean; has_password?: boolean }
+export interface Me extends User { bio: string; is_admin: boolean; suspended: boolean; has_password?: boolean; show_online?: boolean }
 export interface Profile extends User {
   bio: string; created_at: number; followers: number; following: number; posts: number; is_me: boolean;
   viewer_follows: boolean; follows_viewer: boolean; viewer_blocks: boolean; blocks_viewer: boolean; suspended: boolean;
@@ -18,6 +18,17 @@ export interface Report {
   id: number; reason: string; detail: string; created_at: number; reporter: string; subject: string;
   subject_suspended: boolean; post_id: number | null; post_body: string | null; post_media: string | null;
 }
+/** `text` is null when it can't be read. Messages on their way have ids below zero. */
+export interface ChatMessage { id: number; mine: boolean; text: string | null; created_at: number }
+export interface Chat { user: User; can_chat: boolean; unread: number; last: ChatMessage | null }
+export interface Conversation { user: User; can_chat: boolean; items: ChatMessage[]; next: number | null }
+export type LiveEvent =
+  | { type: "hello"; online: string[] }
+  | { type: "offline" }
+  | { type: "presence"; handle: string; online: boolean }
+  | { type: "typing" | "read"; handle: string }
+  | { type: "message"; user: User; message: ChatMessage }
+  | { type: "unsent"; handle: string; id: number };
 export interface Info { version: string; debug: boolean; mobile: boolean; server: string; repo_url: string; releases_url: string }
 export interface Update { version: string; notes: string; url: string | null }
 export interface AppError { code: string; message: string }
@@ -25,7 +36,9 @@ export interface Loaded<T> { data: T; stale: AppError | null; saved_at: number |
 export type Tab = "posts" | "replies" | "clips";
 type Cursor = { cursor?: number | null };
 export type Read =
-  | ({ kind: "home" | "recent" | "popular" | "clips" | "blocks" | "reports" } & Cursor)
+  | ({ kind: "home" | "recent" | "popular" | "clips" | "blocks" | "reports" | "friends" } & Cursor)
+  | { kind: "chats" }
+  | ({ kind: "chat"; handle: string } & Cursor)
   | { kind: "thread"; id: number }
   | ({ kind: "replies"; id: number } & Cursor)
   | { kind: "profile"; handle: string }
@@ -42,5 +55,8 @@ export type Write =
   | { kind: "like" | "repost"; id: number; on: boolean }
   | { kind: "follow" | "block" | "suspend"; handle: string; on: boolean }
   | { kind: "edit_profile"; profile: { display_name: string; bio: string } }
+  | { kind: "seen_chat"; handle: string; last: number }
+  | { kind: "unsend"; id: number }
+  | { kind: "show_online"; on: boolean }
   | { kind: "report"; report: { post_id?: number; handle?: string; reason: string; detail: string } }
   | { kind: "resolve_report"; id: number; action: "dismiss" | "remove_post" | "suspend_user" };

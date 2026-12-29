@@ -132,6 +132,65 @@ try {
   await shot(a, "08-profile");
   step("profile edited");
 
+  // They follow each other by now, so they can chat and see each other's dot.
+  const dot = (who) => `document.querySelector('.slot .avatar[data-user="${who}"]')?.classList.contains("online")`;
+  await a.go(`/u/${theo}`);
+  await a.until(dot(theo), "the green dot of someone you follow");
+  await a.text("Online");
+  await shot(a, "22-online");
+  await a.click(".chat-button");
+  await a.text("Only the two of you can read this chat");
+  await b.go("/chats");
+  await b.until(`document.querySelector('.tray a[href="#/chat/${uma}"] .avatar.online')`, "a friend to start a chat with");
+  step("a green dot shows who is online");
+
+  await a.fill(".talk-box textarea", "Hey Theo! <b>hi</b>");
+  await a.click(".talk-box button[type=submit]");
+  await b.until("document.querySelector('.chat-row.unread .badge')?.textContent === '1'", "an unread chat");
+  check(await b.eval("return !document.querySelector('.side .badge').hidden"), "a new message shows a badge");
+  await shot(b, "23-chats");
+  await b.click(".chat-row a");
+  await b.text("Hey Theo! <b>hi</b>");
+  await b.until("document.querySelector('.side .badge').hidden", "the chat to count as read");
+  await a.until("document.querySelector('.msg.mine:not(.sending) .bubble')", "the message to be sent");
+  await b.fill(".talk-box textarea", "Hi");
+  await a.until("!document.querySelector('.typing').hidden", "the typing dots");
+  await shot(a, "24-typing");
+  await b.fill(".talk-box textarea", "Hi Uma, did you see the fog?");
+  await b.key("Enter", "Enter", 13);
+  await a.text("did you see the fog?");
+  check(await a.eval("return document.querySelector('.typing').hidden"), "messages and typing arrive by themselves");
+  for (const text of ["Yes!", "It was so pretty this morning", "\u{1F32B}\uFE0F"]) {
+    await a.fill(".talk-box textarea", text);
+    await a.click(".talk-box button[type=submit]");
+    await b.text(text);
+  }
+  check(await a.eval("return document.querySelectorAll('.msg').length === 6 && new Set([...document.querySelectorAll('.lines .msg')].map((l) => l.dataset.message)).size === 5"), "no message shows twice");
+  await shot(a, "25-chat");
+  await shot(b, "26-chat-other-side");
+  await a.eval("[...document.querySelectorAll('.msg.mine')].at(-1).querySelector('.round').click()");
+  await a.click(".menu button", "Unsend");
+  await b.until("document.querySelectorAll('.lines .msg').length === 4", "the message to be taken back");
+  step("unsending removes a message for both");
+
+  await b.go("/settings");
+  await b.click(".switch input");
+  await a.until(`!(${dot(theo)})`, "the dot to go out");
+  await b.click(".switch input");
+  await a.until(dot(theo), "the dot to come back");
+  step("the green dot can be turned off");
+  await a.go("/chats");
+  await a.text("You: It was so pretty this morning");
+  await b.go("/home");
+  await a.go(`/chat/${theo}`);
+  await a.fill(".talk-box textarea", "Are you there?");
+  await a.click(".talk-box button[type=submit]");
+  await b.click(".toast.letter", "Are you there?");
+  await b.until("[...document.querySelectorAll('.msg')].at(-2)?.innerText.includes('Are you there?')", "the chat to open");
+  step("a message pops up on other screens and opens the chat");
+  await a.go("/home");
+  await b.go("/home");
+
   // Reposts and quotes, for text.
   await b.go(`/u/${uma}`);
   await b.click(".act-repost");
@@ -282,6 +341,8 @@ try {
   await b.go("/home");
   await b.text("Showing what was saved");
   await shot(b, "09-offline");
+  await b.go(`/chat/${uma}`);
+  await b.text("did you see the fog?");
   await b.go("/u/bruno");
   await b.text("You're offline");
   step("offline shows saved posts, or a clear message");

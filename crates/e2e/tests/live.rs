@@ -2,7 +2,7 @@
 //! them, and deletes them again:
 //!   RIVET_TEST_API=https://... cargo test -p rivet-e2e --test live -- --ignored
 #![allow(clippy::unwrap_used)]
-use rivet_client::{ApiClient, Keypair};
+use rivet_client::{ApiClient, Keypair, chat};
 use rivet_types::api::*;
 use serde_json::{Value, json};
 
@@ -62,6 +62,23 @@ async fn use_it(a: &User, b: &User) -> Result<(), String> {
     for path in ["/v1/feed/home", "/v1/feed/recent", "/v1/feed/popular", "/v1/feed/clips"] {
         let items = page(b.call("GET", path, None).await?);
         expect(items > 0 || path.ends_with("clips") || path.ends_with("popular"), path)?;
+    }
+    // Chat and the online dot, over a live connection.
+    a.call("PUT", &format!("/v1/users/{}/follow", b.handle), None).await?;
+    let mut line = b.api.live(&b.key).await.map_err(|e| e.code)?;
+    let _other = a.api.live(&a.key).await.map_err(|e| e.code)?;
+    let body = chat::seal(&a.key, &b.key.public_key(), "Can you hear me?").map_err(|e| e.code)?;
+    a.call("POST", &format!("/v1/chats/{}", b.handle), Some(json!({ "body": body }))).await?;
+    let (mut online, mut heard) = (false, false);
+    while !(online && heard) {
+        let next = tokio::time::timeout(std::time::Duration::from_secs(15), line.next()).await;
+        let text = next.map_err(|_| "nothing came in live")?.ok_or("the live connection closed")?;
+        let event: Value = serde_json::from_str(&text).unwrap_or_default();
+        online |= event["type"] == "presence" && event["online"] == true;
+        heard |= event["message"]["body"]
+            .as_str()
+            .and_then(|body| chat::open(&b.key, &a.key.public_key(), false, body))
+            .is_some_and(|t| t == "Can you hear me?");
     }
     let theirs = b.call("DELETE", &format!("/v1/posts/{post}"), None).await;
     expect(theirs.is_err(), "someone else could delete the post")?;

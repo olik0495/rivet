@@ -3,6 +3,7 @@ import { compose, confirm, menu, report, type MenuItem } from "./dialogs";
 import { h, icon, toast, type Icon } from "./dom";
 import { avatar, fullTime, number, rich, time } from "./format";
 import { inlineVideo, still } from "./inline";
+import { forget, refreshInbox } from "./live";
 import { state } from "./state";
 import type { EmbeddedPost, FeedItem, Media, Post, Toggled, User } from "./types";
 
@@ -97,6 +98,8 @@ export function block(handle: string, done?: () => void): void {
   confirm(`Block @${handle}?`, "You won't see each other's posts, and any follows between you end. They can tell if they visit your profile.", "Block", async () => {
     await write({ kind: "block", handle, on: true });
     document.querySelectorAll(`[data-author="${handle}"]`).forEach((el) => el.remove());
+    forget(handle);
+    void refreshInbox();
     toast(`Blocked @${handle}.`);
     done?.();
   });

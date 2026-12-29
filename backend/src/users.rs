@@ -3,6 +3,7 @@ use crate::{
     db::{Db, V, rows},
     error::{ApiError, Res},
     feeds::blocked,
+    hub::Live,
     posts::{self, Count},
 };
 use rivet_types::{
@@ -86,6 +87,13 @@ pub async fn set_password(env: &Env, db: &Db, me: &Viewer, lock: PasswordLock) -
     Ok(())
 }
 
+pub async fn set_show_online(env: &Env, db: &Db, me: &Viewer, on: bool) -> Res<()> {
+    let change = db.stmt("UPDATE users SET show_online = ?2 WHERE id = ?1", &[V::I(me.id), V::I(on.into())])?;
+    me.commit(db, vec![change]).await?;
+    Live(env).show(me.id, &me.handle, on).await;
+    Ok(())
+}
+
 pub async fn signup(env: &Env, db: &Db, incoming: &Incoming, signed: &Signed) -> Res<Me> {
     let new: Signup = incoming.json()?;
     let handle = validate::handle(&new.handle)?;
@@ -130,6 +138,7 @@ pub async fn signup(env: &Env, db: &Db, incoming: &Incoming, signed: &Signed) ->
         is_admin: false,
         suspended: false,
         has_password: lock.is_some(),
+        show_online: true,
     })
 }
 
@@ -150,6 +159,7 @@ pub async fn me(db: &Db, viewer: &Viewer) -> Res<Me> {
         is_admin: viewer.is_admin,
         suspended: viewer.suspended,
         has_password: viewer.has_password,
+        show_online: viewer.show_online,
     })
 }
 
@@ -171,6 +181,7 @@ pub async fn edit(db: &Db, me: &Viewer, edit: EditProfile) -> Res<Me> {
         is_admin: me.is_admin,
         suspended: false,
         has_password: me.has_password,
+        show_online: me.show_online,
     })
 }
 
@@ -233,7 +244,7 @@ pub async fn profile(db: &Db, me: &Viewer, handle: &str) -> Res<(i64, Profile)> 
 
 const MAX_FOLLOWING: i64 = 1000;
 
-pub async fn follow(db: &Db, me: &Viewer, handle: &str, on: bool) -> Res<Toggled> {
+pub async fn follow(env: &Env, db: &Db, me: &Viewer, handle: &str, on: bool) -> Res<Toggled> {
     let (id, profile) = profile(db, me, handle).await?;
     let values = [V::I(me.id), V::I(id)];
     let change = if on {
@@ -254,11 +265,14 @@ pub async fn follow(db: &Db, me: &Viewer, handle: &str, on: bool) -> Res<Toggled
     };
     let count = db.stmt("SELECT follower_count AS count FROM users WHERE id = ?1", &[V::I(id)])?;
     let results = me.commit(db, vec![change, count]).await?;
+    if on {
+        Live(env).look(me.id, id, &profile.handle).await;
+    }
     Ok(Toggled { active: on, count: rows::<Count>(&results[1])?.first().map_or(0, |c| c.count) })
 }
 
 /// Blocking also ends any follow in either direction.
-pub async fn block(db: &Db, me: &Viewer, handle: &str, on: bool) -> Res<Toggled> {
+pub async fn block(env: &Env, db: &Db, me: &Viewer, handle: &str, on: bool) -> Res<Toggled> {
     let (id, profile) = profile(db, me, handle).await?;
     if profile.is_me {
         return Err(ApiError::invalid("You can't block yourself."));
@@ -274,6 +288,9 @@ pub async fn block(db: &Db, me: &Viewer, handle: &str, on: bool) -> Res<Toggled>
         vec![db.stmt("DELETE FROM blocks WHERE blocker_id = ?1 AND blocked_id = ?2", &values())?]
     };
     me.commit(db, changes).await?;
+    if on {
+        Live(env).part((me.id, &me.handle), (id, &profile.handle)).await;
+    }
     Ok(Toggled { active: on, count: 0 })
 }
 
@@ -365,6 +382,16 @@ pub async fn delete(env: &Env, db: &Db, me: &Viewer, confirm: DeleteAccount) -> 
             db.stmt("DELETE FROM posts WHERE author_id = ?1 AND repost_of IS NOT NULL", &id())?,
             posts::remove(db, "author_id = ?2 AND reply_to IS NULL", &removed())?,
             posts::remove(db, "author_id = ?2 AND reply_to IS NOT NULL", &removed())?,
+            db.stmt(
+                "DELETE FROM messages WHERE id IN (SELECT m.id FROM chats c JOIN messages m \
+                 ON m.low_id = MIN(c.user_id, c.peer_id) AND m.high_id = MAX(c.user_id, c.peer_id) WHERE c.user_id = ?1)",
+                &id(),
+            )?,
+            db.stmt(
+                "DELETE FROM chats WHERE peer_id = ?1 AND user_id IN (SELECT peer_id FROM chats WHERE user_id = ?1)",
+                &id(),
+            )?,
+            db.stmt("DELETE FROM chats WHERE user_id = ?1", &id())?,
             db.stmt("UPDATE reports SET detail = '' WHERE reporter_id = ?1", &id())?,
             db.stmt(
                 "INSERT OR IGNORE INTO retired_handles (handle_hash) VALUES (?1)",
@@ -379,5 +406,6 @@ pub async fn delete(env: &Env, db: &Db, me: &Viewer, confirm: DeleteAccount) -> 
         ],
     )
     .await?;
+    Live(env).drop(me.id).await;
     Ok(())
 }
