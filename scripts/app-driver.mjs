@@ -72,7 +72,9 @@ export class App {
     await this.cdp("Runtime.enable");
     await this.cdp("Log.enable");
     await this.cdp("Page.enable");
-    // RIVET_TEST_SIZE=1028x749 gives the small window that GitHub's Windows machines have.
+    // GitHub's Windows machines have a small window and animations turned off.
+    // RIVET_TEST_SIZE=1028x749 RIVET_TEST_CALM=1 gives the same here.
+    if (process.env.RIVET_TEST_CALM) await this.calm(true);
     const [width, height] = (process.env.RIVET_TEST_SIZE ?? "").split("x").map(Number);
     if (height) await this.cdp("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
   }

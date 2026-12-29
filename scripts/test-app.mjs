@@ -198,6 +198,7 @@ try {
   await a.calm(false);
 
   // The same repost tools on a clip.
+  await b.calm(false);
   await b.go("/clips");
   await b.until("document.querySelector('.clip')?.innerText.includes('Clip by Uma')", "Uma's clip");
   await b.click(".clip .act-like");
@@ -215,9 +216,22 @@ try {
   step("comment on a clip without leaving it");
   await b.click(".clip .act-like");
   await b.until("document.querySelector('.clip .act-like[aria-pressed=false]')", "the like taken back");
+  // A double tap likes the clip and leaves it playing or paused, as it was.
+  const settled = () => new Promise((r) => setTimeout(r, 700));
+  await b.until("document.querySelector('.clip video').currentTime > 0 && !document.querySelector('.clip video').paused", "the clip to play", 20000);
   await b.doubleClick(".clip .clip-tap");
-  await b.until("document.querySelector('.clip .act-like[aria-pressed=true]') && !document.querySelector('.clip').classList.contains('paused')", "a double tap to like and keep playing");
-  step("double tap likes a clip");
+  await b.until("document.querySelector('.clip .act-like[aria-pressed=true]')", "a double tap to like");
+  await settled();
+  const played = await b.eval("return !document.querySelector('.clip video').paused");
+  await b.click(".clip .act-like");
+  await b.until("document.querySelector('.clip .act-like[aria-pressed=false]')", "the like taken back again");
+  await b.click(".clip .clip-tap", "Pause");
+  await b.until("document.querySelector('.clip').classList.contains('paused')", "pause");
+  await settled();
+  await b.doubleClick(".clip .clip-tap");
+  await b.until("document.querySelector('.clip .act-like[aria-pressed=true]')", "a double tap to like a paused clip");
+  await settled();
+  check(played && await b.eval("return document.querySelector('.clip video').paused && document.querySelector('.clip').classList.contains('paused')"), "double tap likes a clip and leaves it playing or paused");
   await b.click(".clip .act-repost");
   await b.click(".menu button", "Quote");
   await b.fill("dialog textarea", "What a scene.");
