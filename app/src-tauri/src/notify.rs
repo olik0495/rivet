@@ -32,7 +32,8 @@ mod system {
         if let Some(window) = app.get_webview_window("main") {
             let _ = window.request_user_attention(Some(tauri::UserAttentionType::Informational));
         }
-        let system = app.clone();
+        #[cfg(windows)]
+        let sender = app.config().identifier.clone();
         // Waits until the notification is clicked or goes away.
         let shown = tauri::async_runtime::spawn_blocking(move || {
             let mut note = notify_rust::Notification::new();
@@ -40,7 +41,7 @@ mod system {
             // Windows only accepts names of installed apps.
             #[cfg(windows)]
             if !cfg!(debug_assertions) {
-                note.app_id(&system.config().identifier);
+                note.app_id(&sender);
             }
             #[cfg(target_os = "linux")]
             note.action("default", "Open");
