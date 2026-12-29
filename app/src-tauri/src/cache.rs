@@ -4,6 +4,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::{path::Path, sync::Mutex, time::SystemTime};
 
 const KEEP: i64 = 150;
+const KEEP_PICTURES: i64 = 300;
 
 pub struct Cache(Mutex<Connection>);
 
@@ -18,7 +19,8 @@ impl Cache {
         let db = Connection::open(path).or_else(|_| Connection::open_in_memory())?;
         db.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
-             CREATE TABLE IF NOT EXISTS pages (key TEXT PRIMARY KEY, json TEXT NOT NULL, saved_at INTEGER NOT NULL);",
+             CREATE TABLE IF NOT EXISTS pages (key TEXT PRIMARY KEY, json TEXT NOT NULL, saved_at INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS pictures (id INTEGER PRIMARY KEY, jpeg TEXT NOT NULL);",
         )?;
         Ok(Self(Mutex::new(db)))
     }
@@ -48,7 +50,22 @@ impl Cache {
     }
 
     pub fn clear(&self) {
-        self.with(|db| db.execute("DELETE FROM pages", []));
+        self.with(|db| db.execute_batch("DELETE FROM pages; DELETE FROM pictures;"));
+    }
+
+    /// Profile pictures. An id always means the same picture.
+    pub fn picture(&self, id: i64) -> Option<String> {
+        self.with(|db| db.query_row("SELECT jpeg FROM pictures WHERE id = ?1", [id], |r| r.get(0)).optional()).flatten()
+    }
+
+    pub fn keep_picture(&self, id: i64, jpeg: &str) {
+        self.with(|db| {
+            db.execute("INSERT OR REPLACE INTO pictures (id, jpeg) VALUES (?1, ?2)", params![id, jpeg])?;
+            db.execute(
+                "DELETE FROM pictures WHERE id NOT IN (SELECT id FROM pictures ORDER BY id DESC LIMIT ?1)",
+                [KEEP_PICTURES],
+            )
+        });
     }
 }
 
@@ -64,7 +81,12 @@ mod tests {
         }
         assert!(cache.get("k0").is_none());
         assert_eq!(cache.get(&format!("k{}", KEEP + 9)).map(|p| p.0).as_deref(), Some("1"));
+        for id in 0..KEEP_PICTURES + 5 {
+            cache.keep_picture(id, "face");
+        }
+        assert_eq!((cache.picture(4), cache.picture(5).as_deref()), (None, Some("face")));
         cache.clear();
+        assert!(cache.picture(5).is_none());
         assert!(cache.get(&format!("k{}", KEEP + 9)).is_none());
         Ok(())
     }

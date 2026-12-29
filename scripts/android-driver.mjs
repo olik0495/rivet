@@ -89,8 +89,9 @@ export class Phone extends App {
   }
 
   async shot(file) {
-    this.shell("screencap -p /sdcard/shot.png");
-    this.adb("pull", "/sdcard/shot.png", file);
+    // Not on /sdcard: there it would show up between the photos.
+    this.shell("screencap -p /data/local/tmp/shot.png");
+    this.adb("pull", "/data/local/tmp/shot.png", file);
   }
   async close() { await this.stop(); }
 }

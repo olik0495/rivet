@@ -123,13 +123,23 @@ impl ApiClient {
         &self.host
     }
 
+    /// The full address of a path, for programs outside this library.
+    pub fn address(&self, path: &str) -> Result<String, ClientError> {
+        self.origin.join(path).map(String::from).map_err(|_| ClientError::new("config", "Invalid request."))
+    }
+
     pub fn now(&self) -> i64 {
         let local = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         local + self.clock_offset.load(Ordering::Relaxed)
     }
 
     pub fn nonce() -> Result<String, ClientError> {
-        let mut bytes = [0u8; NONCE_BYTES];
+        Self::nonce_of::<NONCE_BYTES>()
+    }
+
+    /// Random bytes nobody can guess, as text.
+    pub fn nonce_of<const N: usize>() -> Result<String, ClientError> {
+        let mut bytes = [0u8; N];
         getrandom::fill(&mut bytes).map_err(|_| ClientError::new("config", "This device has no secure randomness."))?;
         Ok(signing::encode(&bytes))
     }

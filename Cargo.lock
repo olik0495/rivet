@@ -2265,6 +2265,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "mac-notification-sys"
+version = "0.6.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3742d444d053d3eef0787b08bebde4839dd4540195c8313d119dc4eccbc444a5"
+dependencies = [
+ "cc",
+ "log",
+ "objc2",
+ "objc2-foundation",
+ "time",
+ "uuid",
+]
+
+[[package]]
 name = "markup5ever"
 version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2414,6 +2428,20 @@ dependencies = [
  "cfg-if",
  "cfg_aliases",
  "libc",
+]
+
+[[package]]
+name = "notify-rust"
+version = "4.19.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "218ebf2ec539038fbd9ffbc292e78a186586efcf1e39e51a2df102d0b9b4ef46"
+dependencies = [
+ "futures-lite",
+ "log",
+ "mac-notification-sys",
+ "serde",
+ "tauri-winrt-notification",
+ "zbus 6.9.0",
 ]
 
 [[package]]
@@ -3249,10 +3277,11 @@ dependencies = [
 
 [[package]]
 name = "rivet-app"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "android-native-keyring-store",
  "keyring-core",
+ "notify-rust",
  "reqwest",
  "rivet-client",
  "rivet-types",
@@ -3265,6 +3294,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-fs",
  "tauri-plugin-opener",
+ "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "tokio",
  "url",
@@ -3274,8 +3304,9 @@ dependencies = [
 
 [[package]]
 name = "rivet-backend"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
+ "chacha20poly1305",
  "ed25519-dalek",
  "futures-util",
  "hmac",
@@ -3289,7 +3320,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-client"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -3312,7 +3343,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-e2e"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "rivet-client",
  "rivet-types",
@@ -3323,7 +3354,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-types"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -4313,6 +4344,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tauri-plugin-single-instance"
+version = "2.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "726b6da0dd5bd1344f84f4108a622c07d01923baacb5c803a605189672c5352f"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tauri",
+ "thiserror 2.0.27",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+ "zbus 5.19.1",
+]
+
+[[package]]
 name = "tauri-plugin-updater"
 version = "2.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4442,6 +4489,17 @@ dependencies = [
  "dunce",
  "embed-resource",
  "toml",
+]
+
+[[package]]
+name = "tauri-winrt-notification"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f37a6c354fd28fc9e322ed9bd47e3959576dad28c9d58ea1cf888cce1c7ccb36"
+dependencies = [
+ "thiserror 2.0.27",
+ "windows",
+ "windows-version",
 ]
 
 [[package]]

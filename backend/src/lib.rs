@@ -6,6 +6,7 @@ mod error;
 mod feeds;
 mod hub;
 mod media;
+mod notify;
 mod posts;
 mod safety;
 mod users;
@@ -13,7 +14,7 @@ mod users;
 use auth::{Incoming, Viewer};
 use db::Db;
 use error::{ApiError, Res};
-use rivet_types::api::{Challenge, ChallengeRequest, Done, Login, PasswordLogin, ResolveReport, Seen, ShowOnline};
+use rivet_types::api::{Challenge, ChallengeRequest, Done, Login, PasswordLogin, ResolveReport, Seen, Switch};
 use serde::Serialize;
 use worker::{Context, Env, Request, Response, ScheduleContext, ScheduledEvent, console_error, event};
 
@@ -43,7 +44,10 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> worker::Result<Resp
 #[event(scheduled)]
 async fn cleanup(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     let cleaned = match env.d1("DB") {
-        Ok(d1) => auth::forget_expired(&Db::new(d1)).await.is_ok(),
+        Ok(d1) => {
+            let db = Db::new(d1);
+            auth::forget_expired(&db).await.is_ok() && users::seal_old_vaults(&env, &db).await.is_ok()
+        }
         Err(_) => false,
     };
     if !cleaned {
@@ -80,11 +84,11 @@ async fn route(req: &mut Request, env: &Env, db: &Db) -> Res<Response> {
     let path: Vec<&str> = incoming.path.split('/').collect();
     let method = incoming.method.as_str();
 
+    // A quick, approximate brake per address. The strict limits are in D1.
+    brake(env, "IP_LIMITER", &incoming.network).await?;
     if (method, path.as_slice()) == ("GET", &["health"]) {
         return json(serde_json::json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }));
     }
-    // A quick, approximate brake per address. The strict limits are in D1.
-    brake(env, "IP_LIMITER", &incoming.network).await?;
 
     // Routes that work without an account.
     match (method, path.as_slice()) {
@@ -101,6 +105,7 @@ async fn route(req: &mut Request, env: &Env, db: &Db) -> Res<Response> {
             let login: PasswordLogin = incoming.json()?;
             return json(users::password_login(env, db, &incoming, &login).await?);
         }
+        ("POST", ["v1", "news"]) => return json(notify::news(env, db, &incoming.json()?).await?),
         ("POST", ["v1", "signup"]) => {
             let signed = auth::verify_request(req, &incoming)?;
             return json(users::signup(env, db, &incoming, &signed).await?);
@@ -135,9 +140,17 @@ async fn signed_in(incoming: &Incoming, method: &str, path: &[&str], env: &Env, 
         ("DELETE", ["v1", "me"]) => done(users::delete(env, db, me, incoming.json()?).await?),
         ("PUT", ["v1", "me", "password"]) => done(users::set_password(env, db, me, incoming.json()?).await?),
         ("PUT", ["v1", "me", "online"]) => {
-            let ShowOnline { on } = incoming.json()?;
+            let Switch { on } = incoming.json()?;
             done(users::set_show_online(env, db, me, on).await?)
         }
+        ("PUT", ["v1", "me", "following"]) => {
+            let Switch { on } = incoming.json()?;
+            done(users::set_show_following(db, me, on).await?)
+        }
+        ("PUT", ["v1", "me", "picture"]) => json(users::set_picture(db, me, incoming.json()?).await?),
+        ("DELETE", ["v1", "me", "picture"]) => done(users::remove_picture(db, me).await?),
+        ("GET", ["v1", "pictures", picture]) => json(users::picture(db, me, id(picture)?).await?),
+        ("PUT" | "DELETE", ["v1", "me", "notify"]) => done(notify::set(env, db, me, &incoming.json()?, on).await?),
 
         ("GET", ["v1", "friends"]) => json(chat::friend_list(db, me, incoming.cursor()?).await?),
         ("GET", ["v1", "chats"]) => json(chat::list(db, me).await?),
@@ -190,6 +203,7 @@ async fn signed_in(incoming: &Incoming, method: &str, path: &[&str], env: &Env, 
         ("PUT" | "DELETE", ["v1", "admin", "users", handle, "suspended"]) => {
             done(safety::set_suspended(db, me, handle, on).await?)
         }
+        ("DELETE", ["v1", "admin", "users", handle, "picture"]) => done(safety::remove_picture(db, me, handle).await?),
         _ => Err(ApiError::not_found()),
     }
 }

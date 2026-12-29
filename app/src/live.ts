@@ -1,5 +1,6 @@
 // What arrives by itself: who is online, new messages, and "typing".
 import { asError, liveStart, liveStop, read } from "./api";
+import { tell, wanted } from "./notifications";
 import { h, toast } from "./dom";
 import { state } from "./state";
 import type { Chat, ChatMessage, LiveEvent, Page, User } from "./types";
@@ -14,6 +15,9 @@ export let inbox: Chat[] = [];
 export const isOnline = (handle: string) => online.has(handle);
 export const unread = () => inbox.reduce((n, chat) => n + chat.unread, 0);
 const say = (name: string, detail?: unknown) => document.dispatchEvent(new CustomEvent(`rivet:${name}`, { detail }));
+
+/** Whether someone is really looking. A window behind another one doesn't count. */
+export const watching = () => !document.hidden && (state.info.mobile || document.hasFocus());
 
 /** Puts the dots of a screen right. Screens that were kept in memory missed what happened meanwhile. */
 export function markOnline(root: ParentNode = document, handle?: string): void {
@@ -87,7 +91,9 @@ function hear(event: LiveEvent): void {
     case "message":
       file(event.user, event.message);
       say("message", event);
-      if (!event.message.mine && ((talk.handle !== event.user.handle && !talk.list) || document.hidden)) {
+      if (event.message.mine || !wanted()) break;
+      tell(event.user);
+      if ((talk.handle !== event.user.handle && !talk.list) || document.hidden) {
         const text = event.message.text ?? "New message";
         toast([h("b", null, event.user.display_name), h("span", null, text)], { href: `#/chat/${event.user.handle}`, user: event.user });
       }
@@ -118,4 +124,5 @@ document.addEventListener("visibilitychange", () => {
   if (!state.me || !state.info?.mobile) return;
   if (document.hidden) liveStop().catch(() => {}); else goLive();
 });
+addEventListener("focus", () => say("visible"));
 addEventListener("online", () => { if (state.me && !(state.info?.mobile && document.hidden)) goLive(); });

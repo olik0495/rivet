@@ -22,6 +22,9 @@ const SILENCE_SECONDS: i64 = 150;
 const CHECK_EVERY_MS: i64 = 180_000;
 const MAX_DEVICES: usize = 8;
 const TYPING_SECONDS: i64 = 2;
+/// Apps say very little. One that floods would use up everyone's free quota.
+const MAX_SAID: u32 = 20;
+const SAID_SECONDS: i64 = 10;
 
 /// Kept with each connection, also while the object sleeps.
 #[derive(Clone, Serialize, Deserialize)]
@@ -32,6 +35,9 @@ struct Who {
     show: bool,
     since: i64,
     typed: i64,
+    /// What this connection said lately: how often, and since when.
+    #[serde(default)]
+    said: (u32, i64),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -97,8 +103,14 @@ impl DurableObject for Hub {
         struct Typing {
             typing: String,
         }
-        let WebSocketIncomingMessage::String(text) = message else { return Ok(()) };
-        let (Some(who), true) = (who(&socket), text.len() < 100) else { return Ok(()) };
+        let Some(mut who) = who(&socket) else { return Ok(()) };
+        let (count, since) = who.said;
+        who.said = if now() - since < SAID_SECONDS { (count + 1, since) } else { (1, now()) };
+        let WebSocketIncomingMessage::String(text) = message else { return self.hang_up(&socket).await };
+        if who.said.0 > MAX_SAID || text.len() > 100 {
+            return self.hang_up(&socket).await;
+        }
+        keep(&socket, &who)?;
         let Ok(Typing { typing }) = serde_json::from_str(&text) else { return Ok(()) };
         if now() - who.typed < TYPING_SECONDS {
             return Ok(());
@@ -172,6 +184,7 @@ impl Hub {
             show: header("x-show") == "1",
             since: now(),
             typed: 0,
+            said: (0, 0),
         };
         let mut mine: Vec<_> = self.connections().into_iter().filter(|(_, w)| w.id == me.id).collect();
         mine.sort_by_key(|(_, w)| w.since);
@@ -208,6 +221,12 @@ impl Hub {
         for (socket, _) in self.connections().iter().filter(|(_, w)| w.id == id) {
             let _ = socket.send_with_str(event.to_string());
         }
+    }
+
+    async fn hang_up(&self, socket: &WebSocket) -> Result<()> {
+        let _ = socket.close(Some(4003), Some("too much"));
+        self.left(socket).await;
+        Ok(())
     }
 
     async fn left(&self, socket: &WebSocket) {

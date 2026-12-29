@@ -1,6 +1,7 @@
 import { asError, write } from "../api";
-import { changePassword, dialog, field, menu, report, type MenuItem } from "../dialogs";
+import { changePassword, confirm, dialog, field, menu, report, type MenuItem } from "../dialogs";
 import { busy, h, icon, toast } from "../dom";
+import { choosePicture, updateMe } from "../face";
 import { avatar, banner, number, rich } from "../format";
 import { empty, loader, pagedList } from "../list";
 import { forget } from "../live";
@@ -19,15 +20,22 @@ function editProfile(): void {
   const name = h("input", { value: me.display_name, maxlength: 40, required: true });
   const bio = h("textarea", { rows: 4, maxlength: 160 }, me.bio);
   const error = h("p", { class: "error", role: "alert" });
+  const take = h("button", { class: "button quiet", type: "button", onclick: () => confirm("Remove your picture?", "People will see your letter instead.", "Remove", async () => {
+    await write({ kind: "remove_picture" });
+    updateMe({ picture: null });
+    take.hidden = true;
+  }) }, "Remove");
+  take.hidden = !me.picture;
+  const face = h("div", { class: "face-edit" }, avatar(me), h("button", { class: "button quiet", type: "button", onclick: () => choosePicture(() => { take.hidden = false; }) }, "Change picture"), take);
   const el = dialog("Edit profile", h("form", {
     onsubmit: async (e: Event) => {
       e.preventDefault();
       try {
-        state.me = await write<Me>({ kind: "edit_profile", profile: { display_name: name.value, bio: bio.value } });
+        updateMe(await write<Me>({ kind: "edit_profile", profile: { display_name: name.value, bio: bio.value } }));
         el.close(); refresh();
       } catch (err) { error.textContent = asError(err).message; }
     },
-  }, field("Name", name), field("Bio", bio, "Up to 160 characters."), error, h("div", { class: "row end" }, h("button", { class: "button", type: "submit" }, "Save"))));
+  }, face, field("Name", name), field("Bio", bio, "Up to 160 characters."), error, h("div", { class: "row end" }, h("button", { class: "button", type: "submit" }, "Save"))));
 }
 
 function followButton(profile: Profile, followers: HTMLElement): HTMLElement[] {
@@ -65,6 +73,9 @@ function head(p: Profile): HTMLElement {
   const more = h("button", { class: "round", "aria-label": "More", onclick: () => {
     const items: MenuItem[] = [{ label: "Report", run: () => report({ handle: p.handle }) }];
     if (!p.viewer_blocks) items.push({ label: `Block @${p.handle}`, danger: true, run: () => block(p.handle, refresh) });
+    if (state.me?.is_admin && p.picture) items.push({ label: "Remove picture", danger: true, run: () => confirm("Remove this picture?", "It will be removed for everyone and logged.", "Remove", async () => {
+      await write({ kind: "remove_picture_of", handle: p.handle }); refresh();
+    }) });
     if (state.me?.is_admin) items.push({ label: p.suspended ? "Lift suspension" : "Suspend account", danger: !p.suspended, run: async () => {
       try { await write({ kind: "suspend", handle: p.handle, on: !p.suspended }); refresh(); } catch (e) { toast(asError(e).message); }
     } });
@@ -73,10 +84,14 @@ function head(p: Profile): HTMLElement {
   const actions = p.is_me
     ? [h("button", { class: "button quiet", onclick: editProfile }, "Edit profile"), h("a", { class: "round", href: "#/settings", "aria-label": "Settings" }, icon("settings"))]
     : [p.viewer_blocks ? unblock(p.handle) : p.blocks_viewer || p.suspended ? null : followButton(p, followers), more];
-  return h("section", { class: "profile" }, banner(p), h("div", { class: "row" }, avatar(p), h("span", { class: "grow" }), actions),
+  return h("section", { class: "profile" }, banner(p), h("div", { class: "row" },
+    h("div", { class: "face-big" }, avatar(p), p.is_me ? h("button", { class: "round", "aria-label": "Change picture", title: "Change picture", onclick: () => choosePicture() }, icon("camera")) : null),
+    h("span", { class: "grow" }), actions),
     h("h2", null, p.display_name), h("p", { class: "handle" }, `@${p.handle}`, h("span", { class: "tag on" }, "Online"), p.follows_viewer ? h("span", { class: "tag" }, "Follows you") : null),
     p.bio ? h("p", { class: "body" }, rich(p.bio)) : null,
-    h("p", { class: "counts" }, h("span", null, h("strong", null, number(p.posts)), p.posts === 1 ? " post" : " posts"), h("a", { href: `#/u/${p.handle}/following` }, h("strong", null, number(p.following)), " following"),
+    h("p", { class: "counts" }, h("span", null, h("strong", null, number(p.posts)), p.posts === 1 ? " post" : " posts"), p.following_hidden
+      ? h("span", { title: "Only they can see whom they follow" }, h("strong", null, number(p.following)), " following")
+      : h("a", { href: `#/u/${p.handle}/following` }, h("strong", null, number(p.following)), " following"),
       h("a", { href: `#/u/${p.handle}/followers` }, followers, p.followers === 1 ? " follower" : " followers")),
     h("p", { class: "hint" }, `Joined ${joined.format(p.created_at * 1000)}`));
 }
@@ -103,8 +118,10 @@ export function profile(handle: string, tabName?: string): View {
 
 export function people(handle: string, kind: "followers" | "following"): View {
   const list = pagedList<User>({ request: (cursor) => ({ kind, handle, cursor }), draw: (u) => userRow(u),
-    empty: () => empty("Nobody here yet", kind === "followers" ? `Nobody follows @${handle} yet.` : `@${handle} doesn't follow anyone yet.`) });
-  return { title: `@${handle}`, node: h("div", { class: "page" }, header(kind === "followers" ? `Followers of @${handle}` : `@${handle} follows`), list) };
+    empty: () => empty("Nobody here yet", kind === "followers" ? handle === state.me?.handle ? "Nobody follows you yet." : `@${handle} has no followers to show.` : `@${handle} doesn't follow anyone yet.`) });
+  const secret = kind === "following" && handle === state.me?.handle && state.me.show_following === false;
+  return { title: `@${handle}`, node: h("div", { class: "page" }, header(kind === "followers" ? `Followers of @${handle}` : `@${handle} follows`),
+    secret ? h("div", { class: "note" }, "Only you can see this list.") : null, list) };
 }
 
 export function blocked(): View {

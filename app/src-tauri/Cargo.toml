@@ -43,9 +43,12 @@ zbus-secret-service-keyring-store = { version = "2.1", features = ["crypto-rust"
 [target.'cfg(target_os = "android")'.dependencies]
 android-native-keyring-store = "2"
 
-# The updater is for desktop only. Android links to the new APK instead.
+# The updater is for desktop only: Android links to the new APK instead. Its
+# notifications come from NewsJob.kt.
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
 tauri-plugin-updater = "2"
+tauri-plugin-single-instance = "2"
+notify-rust = "4.19"
 
 [lints]
 workspace = true

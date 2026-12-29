@@ -52,6 +52,9 @@ try {
   await phone.click("button[type=submit]", "Create account");
   await phone.text("It's quiet here");
   step("signed up, over HTTP to this computer (debug build)");
+  await phone.tapSystem((n) => /^allow$/i.test(n.text), "Android's question about notifications");
+  await phone.until("localStorage.getItem('notifications') === 'on'", "notifications to be on");
+  step("Android asks once whether Rivet may send notifications");
 
   await phone.go("/settings");
   await phone.click(".setting .button", "Save a backup file");
@@ -115,10 +118,26 @@ try {
   await phone.text("latest version", 20000);
   step("update check answers");
 
+  // A profile picture, through Android's own photo window.
+  phone.adb("push", join(root, "app/src-tauri/icons/128x128.png"), "/sdcard/Pictures/rivet-face.png");
+  phone.shell("rm -f /sdcard/shot.png; touch /sdcard/Pictures/rivet-face.png"); // the newest photo comes first
+  phone.shell("am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/rivet-face.png");
+  await sleep(1500);
+  await phone.go(`/u/${uma}`);
+  await phone.click(".face-big .round");
+  await phone.tapSystem((n) => n.text.startsWith("rivet-face") || /^(Photo|Image|Media item) taken/i.test(n.label), "the photo in Android's window");
+  await phone.until("document.querySelector('.crop')", "the picture to place");
+  await shot("14-place-picture");
+  await phone.click("dialog .button", "Save");
+  await phone.text("Profile picture saved.");
+  await phone.until("document.querySelector('.face-big .avatar .photo')", "the new picture");
+  await shot("15-profile");
+  step("a profile picture from the phone's photos");
+
   // Bruno is played by a small program on this computer.
   const heard = [];
   execFileSync("cargo", ["build", "-q", "-p", "rivet-e2e", "--example", "friend"], { cwd: root, stdio: "inherit" });
-  friend = spawn(join(root, "target", "debug", "examples", "friend"), ["http://127.0.0.1:8787", uma], { stdio: ["ignore", "pipe", "inherit"] });
+  friend = spawn(join(root, "target", "debug", "examples", "friend"), ["http://127.0.0.1:8787", uma], { stdio: ["pipe", "pipe", "inherit"] });
   friend.stdout.on("data", (text) => heard.push(...String(text).trim().split(/\s+/)));
   const hears = async (word, from = 0) => {
     for (let i = 0; i < 240 && !heard.slice(from).includes(word); i++) await sleep(250);
@@ -154,8 +173,35 @@ try {
   await hears("offline", before);
   phone.shell(`am start -W -n ${id}/.MainActivity`);
   await hears("online", before);
-  friend.kill();
   step("you go offline when you leave the app, and back online when you return");
+
+  // Android decides when the job runs, so ask for it now instead of in 15 minutes.
+  const look = async () => { phone.shell(`cmd jobscheduler run -f ${id} 1`); await sleep(3000); };
+  const notes = () => phone.shell("dumpsys notification --noredact").split("NotificationRecord(").slice(1).filter((n) => n.includes(`pkg=${id} `) && n.includes("Sent you a message."));
+  await phone.go("/home");
+  phone.shell("input keyevent HOME");
+  await hears("offline", heard.lastIndexOf("online"));
+  await look();
+  const quiet = notes().length;
+  const until = heard.length;
+  friend.stdin.write("The secret word is axolotl\n");
+  await hears("sent", until);
+  await look();
+  const [note, ...more] = notes();
+  if (shots) { phone.shell("cmd statusbar expand-notifications"); await sleep(1500); await phone.shot(join(shots, "13-notification.png")); phone.shell("cmd statusbar collapse"); }
+  check(!quiet && note?.includes("Bruno Demo") && !note.includes("axolotl") && !more.length, "a closed phone tells you who wrote, but not what");
+  phone.shell(`am start -W -n ${id}/.MainActivity`);
+  await phone.until("document.querySelector('.side .badge')?.textContent === '1'", "the number next to Chats");
+  check(!notes().length, "opening Rivet clears the notification");
+  await phone.go("/settings");
+  await phone.click(".switch", "Notify me about new messages");
+  await phone.until("localStorage.getItem('notifications') === 'off'", "notifications to be off");
+  const pending = phone.shell("dumpsys jobscheduler").includes(`${id}/.NewsJob`) && /JOB #u0a\d+\/1:/.test(phone.shell(`dumpsys jobscheduler ${id}`));
+  const left = JSON.parse(d1(state, ["execute", "rivet", "--json", "--command", "SELECT COUNT(*) AS n FROM notify_tokens"]))[0].results[0].n;
+  check(!pending && left === 0, "switched off, the phone stops looking and the server forgets it");
+  await phone.click(".switch", "Notify me about new messages");
+  await phone.until("localStorage.getItem('notifications') === 'on'", "notifications to be on again");
+  friend.kill();
 
   phone.shell("settings put system accelerometer_rotation 0; settings put system user_rotation 1");
   await phone.until("innerWidth > innerHeight", "the phone to turn");

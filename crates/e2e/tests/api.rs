@@ -420,6 +420,23 @@ async fn messages_and_typing_arrive_live() {
 }
 
 #[tokio::test]
+async fn a_flood_on_the_live_connection_is_cut_off() {
+    let (ada, bob) = (user("ada").await, user("bob").await);
+    let (mut noisy, mut quiet) = (ada.live().await, bob.live().await);
+    event(&mut quiet, "hello").await;
+    for _ in 0..40 {
+        if !noisy.say("junk").await {
+            break;
+        }
+    }
+    let ended = async { while noisy.next().await.is_some() {} };
+    tokio::time::timeout(std::time::Duration::from_secs(10), ended).await.expect("the flood should be cut off");
+    // An ordinary app doesn't notice, and Ada can come back.
+    assert!(quiet.say("ping").await);
+    event(&mut ada.live().await, "hello").await;
+}
+
+#[tokio::test]
 async fn followers_see_who_is_online() {
     let (ada, bob) = (user("ada").await, user("bob").await);
     let _: Toggled = ada.act("PUT", &format!("/v1/users/{}/follow", bob.handle)).await;
@@ -654,6 +671,9 @@ async fn blocking_works_both_ways() {
 #[tokio::test]
 async fn moderation() {
     let (ada, bob, moderator) = (user("ada").await, user("bob").await, moderator());
+    let eve = user("eve").await;
+    befriend(&bob, &eve).await;
+    bob.write_to(&eve, "hello").await;
     let id = bob.post("something nasty").await;
     let report = json!({ "post_id": id, "reason": "spam", "detail": "look" });
     let _: Done = ada.send("POST", "/v1/reports", report.clone()).await;
@@ -687,6 +707,8 @@ async fn moderation() {
     let second = bob.post("still here").await;
     act(about_user.id, "suspend_user").await;
     assert_eq!(bob.fails("POST", "/v1/posts", Some(json!({ "body": "let me in" }))).await, "suspended");
+    let chat = eve.chats().await.remove(0);
+    assert_eq!((chat.user.display_name.as_str(), chat.user.picture), ("Suspended account", None));
     let hidden: Profile = ada.get(&format!("/v1/users/{}", bob.handle)).await;
     assert_eq!((hidden.display_name.as_str(), hidden.bio.as_str()), ("Suspended account", ""));
     assert!(ada.view(second).await.is_none());
@@ -760,6 +782,135 @@ async fn search_users_by_handle() {
     assert!(zed.get::<Page<FeedItem>>("/v1/search/posts?q=%22%20OR").await.next.is_none());
 }
 
+#[tokio::test]
+async fn profile_pictures() {
+    use rivet_types::picture::{MAX_BYTES, encode, sample};
+    let (ada, bob, moderator) = (user("ada").await, user("bob").await, moderator());
+    let set = |shade: u8| json!({ "jpeg": encode(&sample(shade)) });
+    let profile = format!("/v1/users/{}", ada.handle);
+    assert_eq!(bob.get::<Profile>(&profile).await.picture, None);
+
+    let PictureId { picture: first } = ada.send("PUT", "/v1/me/picture", set(1)).await;
+    let id = ada.post("with a face").await;
+    assert_eq!(ada.get::<Me>("/v1/me").await.picture, Some(first));
+    assert_eq!(bob.get::<Profile>(&profile).await.picture, Some(first));
+    assert_eq!(bob.view(id).await.unwrap().author.picture, Some(first));
+    let path = |id: i64| format!("/v1/pictures/{id}");
+    assert_eq!(bob.get::<Picture>(&path(first)).await.jpeg, encode(&sample(1)));
+    // Nobody gets one without an account.
+    let anonymous = ada.api.send_raw(None, "GET", &path(first), vec![]).await.unwrap();
+    assert_eq!(anonymous.status, 401);
+
+    // A new one replaces the old one everywhere.
+    let PictureId { picture: second } = ada.send("PUT", "/v1/me/picture", set(2)).await;
+    assert!(second > first);
+    assert_eq!(bob.fails("GET", &path(first), None).await, "not_found");
+    assert_eq!(bob.view(id).await.unwrap().author.picture, Some(second));
+
+    // Only small, clean, square JPEGs are accepted.
+    let mut hidden = sample(3);
+    hidden.splice(2..2, *b"\xFF\xE1\x00\x08GPS 12");
+    let mut huge = sample(3);
+    huge[7] = 0xFF;
+    for bad in [hidden, huge, b"<svg onload=alert(1)>".to_vec(), vec![]] {
+        assert_eq!(ada.fails("PUT", "/v1/me/picture", Some(json!({ "jpeg": encode(&bad) }))).await, "invalid");
+    }
+    let large = json!({ "jpeg": encode(&vec![0; MAX_BYTES * 2]) });
+    assert_eq!(ada.fails("PUT", "/v1/me/picture", Some(large.clone())).await, "too_large");
+    let medium = json!({ "display_name": "a".repeat(9000), "bio": "" });
+    assert_eq!(ada.fails("PUT", "/v1/me", Some(medium)).await, "too_large", "other requests stay small");
+
+    // Blocked and suspended people's pictures are gone too.
+    let _: Toggled = ada.act("PUT", &format!("/v1/users/{}/block", bob.handle)).await;
+    assert_eq!(bob.fails("GET", &path(second), None).await, "not_found");
+    assert_eq!(bob.get::<Profile>(&profile).await.picture, None);
+    let _: Toggled = ada.act("DELETE", &format!("/v1/users/{}/block", bob.handle)).await;
+    assert_eq!(bob.get::<Profile>(&profile).await.picture, Some(second));
+
+    // A moderator can remove one, and only a moderator.
+    let admin = format!("/v1/admin/users/{}/picture", ada.handle);
+    assert_eq!(bob.fails("DELETE", &admin, None).await, "forbidden");
+    let _: Done = moderator.act("DELETE", &admin).await;
+    assert_eq!(bob.fails("GET", &path(second), None).await, "not_found");
+    assert_eq!(ada.get::<Me>("/v1/me").await.picture, None);
+
+    let PictureId { picture: third } = ada.send("PUT", "/v1/me/picture", set(4)).await;
+    let _: Done = ada.act("DELETE", "/v1/me/picture").await;
+    assert_eq!(bob.fails("GET", &path(third), None).await, "not_found");
+    let PictureId { picture: last } = ada.send("PUT", "/v1/me/picture", set(5)).await;
+    let _: Done = ada.send("DELETE", "/v1/me", json!({ "confirm_handle": ada.handle })).await;
+    assert_eq!(bob.fails("GET", &path(last), None).await, "not_found");
+}
+
+#[tokio::test]
+async fn hiding_whom_you_follow() {
+    let (ada, bob, eve) = (user("ada").await, user("bob").await, user("eve").await);
+    let _: Toggled = ada.act("PUT", &format!("/v1/users/{}/follow", bob.handle)).await;
+    let _: Toggled = eve.act("PUT", &format!("/v1/users/{}/follow", bob.handle)).await;
+    let following = format!("/v1/users/{}/following", ada.handle);
+    let followers = format!("/v1/users/{}/followers", bob.handle);
+    let names = |page: Page<UserSummary>| page.items.into_iter().map(|u| u.handle).collect::<Vec<_>>();
+    assert_eq!(names(eve.get(&following).await), [bob.handle.as_str()]);
+    assert_eq!(names(eve.get(&followers).await).len(), 2);
+
+    let _: Done = ada.send("PUT", "/v1/me/following", json!({ "on": false })).await;
+    assert!(!ada.get::<Me>("/v1/me").await.show_following);
+    assert!(eve.get::<Profile>(&format!("/v1/users/{}", ada.handle)).await.following_hidden);
+    assert_eq!(eve.fails("GET", &following, None).await, "hidden");
+    // Bob's list of followers must not give it away either.
+    assert_eq!(names(eve.get(&followers).await), [eve.handle.as_str()]);
+    // Bob knows who follows him, and Ada still sees everything of her own.
+    assert_eq!(names(bob.get(&followers).await).len(), 2);
+    assert_eq!(names(ada.get(&followers).await).len(), 2);
+    assert_eq!(names(ada.get(&following).await), [bob.handle.as_str()]);
+    assert!(!ada.get::<Profile>(&format!("/v1/users/{}", ada.handle)).await.following_hidden);
+
+    let _: Done = ada.send("PUT", "/v1/me/following", json!({ "on": true })).await;
+    assert_eq!(names(eve.get(&following).await), [bob.handle.as_str()]);
+}
+
+#[tokio::test]
+async fn a_closed_phone_can_ask_for_news() {
+    let (ada, bob) = (user("ada").await, user("bob").await);
+    befriend(&ada, &bob).await;
+    let token = json!({ "token": ApiClient::nonce_of::<32>().unwrap() });
+    let ask = |token: &Value| {
+        let (api, body) = (&ada.api, token.to_string().into_bytes());
+        async move { api.send_raw(None, "POST", "/v1/news", body).await.unwrap() }
+    };
+    assert_eq!(ask(&token).await.status, 401, "an unknown code");
+    assert_eq!(ask(&json!({ "token": "short" })).await.status, 400);
+    let _: Done = ada.send("PUT", "/v1/me/notify", token.clone()).await;
+    let news: News = ask(&token).await.parse().unwrap();
+    assert_eq!((news.newest, news.from.len()), (0, 0));
+
+    let sent = bob.write_to(&ada, "are you there?").await;
+    let reply = ask(&token).await;
+    assert!(!String::from_utf8_lossy(&reply.body).contains(&sent.body), "never the message itself");
+    let news: News = reply.parse().unwrap();
+    assert_eq!((news.newest, news.from), (sent.id, vec!["bob".to_owned()]));
+    let _: Done = ada.send("PUT", &format!("/v1/chats/{}/read", bob.handle), json!({ "last": sent.id })).await;
+    assert_eq!(ask(&token).await.parse::<News>().unwrap().newest, 0);
+
+    // Someone else can't switch it off, the owner can.
+    let _: Done = bob.send("DELETE", "/v1/me/notify", token.clone()).await;
+    assert_eq!(ask(&token).await.status, 200);
+    let _: Done = ada.send("DELETE", "/v1/me/notify", token.clone()).await;
+    assert_eq!(ask(&token).await.status, 401);
+
+    // Old phones make room, and a deleted account leaves none behind.
+    let _: Done = ada.send("PUT", "/v1/me/notify", token.clone()).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let mut newest = token.clone();
+    for _ in 0..8 {
+        newest = json!({ "token": ApiClient::nonce_of::<32>().unwrap() });
+        let _: Done = ada.send("PUT", "/v1/me/notify", newest.clone()).await;
+    }
+    assert_eq!((ask(&token).await.status, ask(&newest).await.status), (401, 200));
+    let _: Done = ada.send("DELETE", "/v1/me", json!({ "confirm_handle": ada.handle })).await;
+    assert_eq!(ask(&newest).await.status, 401);
+}
+
 /// Guards the free tier: these ceilings only move on purpose.
 #[tokio::test]
 async fn costs_stay_within_budget() {
@@ -773,7 +924,8 @@ async fn costs_stay_within_budget() {
     let mut report = vec![("post", cost(&posted), 60, 14)];
     report.push(("like", cost(&bob.raw("PUT", &format!("/v1/posts/{id}/like"), None).await), 60, 4));
     report.push(("repost", cost(&bob.raw("PUT", &format!("/v1/posts/{id}/repost"), None).await), 60, 7));
-    report.push(("follow", cost(&bob.raw("PUT", &format!("/v1/users/{}/follow", ada.handle), None).await), 60, 6));
+    // A little more than the others: it looks for a block again inside the write.
+    report.push(("follow", cost(&bob.raw("PUT", &format!("/v1/users/{}/follow", ada.handle), None).await), 65, 6));
     report.push(("home", cost(&ada.raw("GET", "/v1/feed/home", None).await), 700, 0));
     report.push(("recent", cost(&ada.raw("GET", "/v1/feed/recent", None).await), 400, 0));
     report.push(("clips", cost(&ada.raw("GET", "/v1/feed/clips", None).await), 400, 0));
@@ -784,6 +936,10 @@ async fn costs_stay_within_budget() {
     report.push(("message", cost(&ada.raw("POST", &to_bob, Some(json!({ "body": body }))).await), 60, 8));
     report.push(("chat", cost(&bob.raw("GET", &format!("/v1/chats/{}", ada.handle), None).await), 120, 0));
     report.push(("chats", cost(&bob.raw("GET", "/v1/chats", None).await), 60, 0));
+    let face = json!({ "jpeg": rivet_types::picture::encode(&rivet_types::picture::sample(1)) });
+    report.push(("new picture", cost(&ada.raw("PUT", "/v1/me/picture", Some(face)).await), 60, 6));
+    let face = ada.get::<Me>("/v1/me").await.picture.unwrap();
+    report.push(("picture", cost(&bob.raw("GET", &format!("/v1/pictures/{face}"), None).await), 10, 0));
     for (name, (read, written), max_read, max_written) in &report {
         println!("COST {name}: {read} rows read, {written} rows written");
         assert!(read <= max_read && written <= max_written, "{name} costs {read} reads, {written} writes");

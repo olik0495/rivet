@@ -1,6 +1,6 @@
 // Opens two real copies of the desktop app and has two people talk.
 //   npm run test:app [-- --shots <folder>] [-- --skip-build]
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,7 @@ const state = mkdtempSync(join(tmpdir(), "rivet-app-test-"));
 const port = 8798;
 const api = `http://127.0.0.1:${port}`;
 const exe = join(root, "target", "debug", "rivet.exe");
+const told = join(state, "told.txt"); // notifications that would have been shown
 const step = (text) => console.log(`  ok  ${text}`);
 const check = (ok, text) => { if (!ok) throw new Error(`Failed: ${text}`); step(text); };
 const suffix = Date.now().toString(36).slice(-5);
@@ -61,7 +62,7 @@ try {
     clip(3, "bigbuckbunny/webm/vp8/360/Big_Buck_Bunny_360_10s_1MB.webm"), clip(4, "jellyfish/webm/vp9/360/Jellyfish_360_10s_1MB.webm"),
     clip(5, "bigbuckbunny/mp4/h264/360/Big_Buck_Bunny_360_10s_1MB.mp4")]}`]);
   backend = await start({ state, port, quiet: true });
-  [a, b] = await Promise.all([App.open({ exe, name: "a", port: 9333, api }), App.open({ exe, name: "b", port: 9334, api })]);
+  [a, b] = await Promise.all([App.open({ exe, name: "a", port: 9333, api, env: { RIVET_TEST_NOTIFY: join(state, "told-a.txt") } }), App.open({ exe, name: "b", port: 9334, api, env: { RIVET_TEST_NOTIFY: told } })]);
 
   await a.text("Create account");
   await shot(a, "01-welcome");
@@ -174,9 +175,9 @@ try {
   step("unsending removes a message for both");
 
   await b.go("/settings");
-  await b.click(".switch input");
+  await b.click(".switch", "Show when I'm online");
   await a.until(`!(${dot(theo)})`, "the dot to go out");
-  await b.click(".switch input");
+  await b.click(".switch", "Show when I'm online");
   await a.until(dot(theo), "the dot to come back");
   step("the green dot can be turned off");
   await a.go("/chats");
@@ -188,6 +189,109 @@ try {
   await b.click(".toast.letter", "Are you there?");
   await b.until("[...document.querySelectorAll('.msg')].at(-2)?.innerText.includes('Are you there?')", "the chat to open");
   step("a message pops up on other screens and opens the chat");
+  await a.go("/home");
+  await b.go("/home");
+
+  // Screens you go back to are kept in memory. They have to stay right, and keep working.
+  const liked = (on) => `document.querySelector('.post[data-author="${uma}"] .act-like[aria-pressed=${on}]')`;
+  await b.go("/explore/recent");
+  await b.until(liked(true), "a post Theo liked");
+  await b.go(`/u/${uma}`);
+  await b.click(".act-like");
+  await b.until(liked(false), "the like taken back");
+  await b.eval("history.back()");
+  await b.until("location.hash.startsWith('#/explore')", "going back");
+  await b.until(liked(false), "the earlier screen to know about it");
+  await b.click(`.post[data-author="${uma}"] .act-like`);
+  await b.until(liked(true), "the button to work after going back");
+  step("buttons stay right and keep working after going back");
+
+  // A profile picture, from choosing it to seeing it on someone else's screen.
+  const face = (who) => `document.querySelector('.slot .avatar[data-user="${who}"] .photo')?.getAttribute("href")?.startsWith("data:image/jpeg")`;
+  await a.go(`/u/${uma}`);
+  await a.pick(".face-big .round", "Change picture", join(root, "package.json"));
+  await a.text("can't be opened as a picture");
+  await a.pick(".face-big .round", "Change picture", join(root, "website", "desktop.png"));
+  await a.until("document.querySelector('.crop')", "the picture to place");
+  await a.eval("const s = document.querySelector('.zoom input'); s.value = 2.5; s.dispatchEvent(new Event('input'))");
+  const seen = () => a.eval("const c = document.querySelector('.crop'); return [...c.getContext('2d').getImageData(0, 0, c.width, c.height).data].filter((_, i) => i % 997 === 0).join()");
+  const spot = await a.eval("const r = document.querySelector('.crop').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }");
+  const still = await seen();
+  for (const [type, dx] of [["mousePressed", 0], ["mouseMoved", 40], ["mouseMoved", 90], ["mouseReleased", 90]])
+    await a.cdp("Input.dispatchMouseEvent", { type, x: spot.x + dx, y: spot.y + dx / 2, button: "left", buttons: 1, clickCount: 1 });
+  check((await seen()) !== still, "a picture can be zoomed and dragged into place");
+  await shot(a, "27-place-picture");
+  await a.click("dialog .button", "Save");
+  await a.text("Profile picture saved.");
+  await a.until(face(uma), "the new picture on the profile");
+  await a.until("document.querySelectorAll('.side .avatar .photo').length === 2", "the new picture in the menu");
+  await shot(a, "28-profile-picture");
+  await b.go("/explore/recent");
+  await b.until(face(uma), "the picture on a post");
+  await b.go("/chats");
+  await b.until(face(uma), "the picture in the chat list");
+  await b.go("/home");
+  await b.until(face(uma), "the picture in the home feed");
+  await shot(b, "29-picture-in-feed");
+  step("a new profile picture shows up everywhere, also for others");
+  await a.click(".profile .button", "Edit profile");
+  await shot(a, "30-edit-profile");
+  await a.click("dialog .button", "Remove");
+  await a.click("dialog .danger", "Remove");
+  await a.until("!document.querySelector('.avatar .photo')", "the picture to go");
+  await a.pick("dialog .button", "Change picture", join(root, "app/src-tauri/icons/128x128.png"));
+  await a.click("dialog:has(.crop) .button", "Save");
+  await a.until("document.querySelector('.face-edit .avatar .photo')", "another picture");
+  await a.fill("dialog input:not([type=file])", "Uma Renamed");
+  await a.click("dialog button[type=submit]", "Save");
+  await a.until("document.querySelector('.side .account b').textContent === 'Uma Renamed'", "the new name in the menu");
+  step("the picture can be removed and changed while editing the profile");
+
+  // Hiding whom you follow.
+  await b.go(`/u/${uma}`);
+  await b.until(`document.querySelector('.counts a[href="#/u/${uma}/following"]')`, "a list of people Uma follows");
+  await a.go("/settings");
+  await a.click(".switch", "Show who I follow");
+  await a.until("!document.querySelectorAll('.switch input')[2].disabled && !document.querySelectorAll('.switch input')[2].checked", "the switch to be saved");
+  await shot(a, "31-settings");
+  await b.go("/home");
+  await b.go(`/u/${uma}`);
+  await b.until("document.querySelector('.counts')", "the profile");
+  check(await b.eval("return !document.querySelector('.counts a[href$=following]')"), "others can't open the list of people you follow");
+  await b.go(`/u/${uma}/following`);
+  await b.text("keeps this private");
+  await a.go(`/u/${uma}/following`);
+  await a.text("Only you can see this list");
+  await a.text(`@${theo}`);
+  step("hiding whom you follow works, and you still see your own list");
+
+  // Notifications outside the window, when Rivet is behind something else.
+  const notes = () => (existsSync(told) ? readFileSync(told, "utf8").trim().split("\n").filter(Boolean) : []);
+  const settle = () => new Promise((r) => setTimeout(r, 900));
+  await b.go("/home");
+  await b.eval("document.hasFocus = () => true");
+  await a.go(`/chat/${theo}`);
+  const write = async (text) => { await a.fill(".talk-box textarea", text); await a.click(".talk-box button[type=submit]"); await b.text(text); await settle(); };
+  const early = notes().length;
+  await write("You're looking at Rivet");
+  check(notes().length === early, "no notification outside the window while you use Rivet");
+  await b.eval("document.hasFocus = () => false");
+  await write("You're doing something else");
+  await write("One is enough");
+  check(notes().length === early + 1 && notes().at(-1) === "Uma Renamed", "one notification outside the window, with only the name");
+  await b.go("/settings");
+  await b.click(".switch", "Notify me about new messages");
+  await b.go("/home");
+  await new Promise((r) => setTimeout(r, 5000));
+  await a.fill(".talk-box textarea", "Quiet please");
+  await a.click(".talk-box button[type=submit]");
+  await b.until("Number(document.querySelector('.side .badge').textContent) > 0 && !document.querySelector('.side .badge').hidden", "the number next to Chats");
+  await settle();
+  check(notes().length === early + 1 && await b.eval("return !document.body.innerText.includes('Quiet please')"), "switched off, nothing pops up, but the number next to Chats stays");
+  await b.go("/settings");
+  await b.click(".switch", "Notify me about new messages");
+  await b.go(`/chat/${uma}`);
+  await b.text("Quiet please");
   await a.go("/home");
   await b.go("/home");
 

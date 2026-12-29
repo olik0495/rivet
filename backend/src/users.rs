@@ -8,13 +8,18 @@ use crate::{
 };
 use rivet_types::{
     api::{
-        DeleteAccount, EditProfile, Me, PAGE_SIZE, Page, PasswordLock, PasswordLogin, Profile, Signup, Toggled,
-        UserSummary, Vault,
+        DeleteAccount, EditProfile, Me, PAGE_SIZE, Page, PasswordLock, PasswordLogin, Picture, PictureId, Profile,
+        Signup, Toggled, UserSummary, Vault,
     },
-    signing, validate,
+    picture, signing, validate,
 };
 use serde::Deserialize;
-use worker::Env;
+use worker::{D1PreparedStatement, Env};
+
+/// In SQL, the name of a user `u`. A suspended name may be the reason for the
+/// suspension.
+pub const SHOWN_NAME: &str = "CASE u.status WHEN 0 THEN u.display_name ELSE 'Suspended account' END";
+pub const SHOWN_PICTURE: &str = "CASE u.status WHEN 0 THEN u.picture END";
 
 /// Keyed with the server's secret. A plain hash of something as short as a
 /// handle could be undone by trying them all.
@@ -23,15 +28,16 @@ fn handle_hash(env: &Env, handle: &str) -> Res<String> {
 }
 
 /// Checks the shape of a password lock and returns what gets stored. The check
-/// is already as hard to guess as a key; hashing it with the server's secret
-/// means a copy of the database can't be used to log in or to guess passwords.
+/// is already as hard to guess as a key; hashing it with the server's secret, and
+/// sealing the vault with it, means that a copy of the database can't be used to
+/// log in or to guess passwords.
 fn stored_lock(env: &Env, handle: &str, lock: &PasswordLock) -> Res<(String, String)> {
     let whole = signing::decode::<{ PasswordLock::CHECK_BYTES }>(&lock.check).is_some()
         && signing::decode::<{ PasswordLock::VAULT_BYTES }>(&lock.vault).is_some();
     if !whole {
         return Err(ApiError::invalid("The password couldn't be read."));
     }
-    Ok((password_hash(env, handle, &lock.check)?, lock.vault.clone()))
+    Ok((password_hash(env, handle, &lock.check)?, auth::seal(env, handle, &lock.vault)?))
 }
 
 fn password_hash(env: &Env, handle: &str, check: &str) -> Res<String> {
@@ -71,7 +77,35 @@ pub async fn password_login(env: &Env, db: &Db, incoming: &Incoming, login: &Pas
     if password_hash(env, &handle, &login.check)? != check {
         return Err(wrong());
     }
-    Ok(Vault { vault })
+    Ok(Vault { vault: auth::unseal(env, &handle, vault)? })
+}
+
+/// Vaults from before v0.1.2 were stored as they came in. A few at a time.
+pub async fn seal_old_vaults(env: &Env, db: &Db) -> Res<()> {
+    #[derive(Deserialize)]
+    struct Old {
+        id: i64,
+        handle: String,
+        vault: String,
+    }
+    let old: Vec<Old> = db
+        .all(
+            "SELECT id, handle, vault FROM users WHERE vault IS NOT NULL AND substr(vault, 1, 3) <> 's1.' LIMIT 50",
+            &[],
+        )
+        .await?;
+    let mut changes = Vec::new();
+    for Old { id, handle, vault } in old {
+        // Only if it's still the same: the password may change at this moment.
+        changes.push(db.stmt(
+            "UPDATE users SET vault = ?2 WHERE id = ?1 AND vault = ?3",
+            &[V::I(id), V::S(&auth::seal(env, &handle, &vault)?), V::S(&vault)],
+        )?);
+    }
+    if !changes.is_empty() {
+        db.batch(changes).await?;
+    }
+    Ok(())
 }
 
 pub async fn set_password(env: &Env, db: &Db, me: &Viewer, lock: PasswordLock) -> Res<()> {
@@ -92,6 +126,55 @@ pub async fn set_show_online(env: &Env, db: &Db, me: &Viewer, on: bool) -> Res<(
     me.commit(db, vec![change]).await?;
     Live(env).show(me.id, &me.handle, on).await;
     Ok(())
+}
+
+pub async fn set_show_following(db: &Db, me: &Viewer, on: bool) -> Res<()> {
+    let change = db.stmt("UPDATE users SET show_following = ?2 WHERE id = ?1", &[V::I(me.id), V::I(on.into())])?;
+    me.commit(db, vec![change]).await?;
+    Ok(())
+}
+
+/// Replaces the viewer's picture. It gets a new id, so nobody keeps the old one.
+pub async fn set_picture(db: &Db, me: &Viewer, new: Picture) -> Res<PictureId> {
+    picture::check(&new.jpeg)?;
+    let results = me
+        .commit(
+            db,
+            vec![
+                db.stmt("DELETE FROM pictures WHERE user_id = ?1", &[V::I(me.id)])?,
+                db.stmt("INSERT INTO pictures (user_id, jpeg) VALUES (?1, ?2)", &[V::I(me.id), V::S(&new.jpeg)])?,
+                db.stmt(
+                    "UPDATE users SET picture = (SELECT id FROM pictures WHERE user_id = ?1) WHERE id = ?1 \
+                     RETURNING picture",
+                    &[V::I(me.id)],
+                )?,
+            ],
+        )
+        .await?;
+    rows::<PictureId>(&results[2])?.into_iter().next().ok_or_else(|| ApiError::internal("no picture id"))
+}
+
+/// Takes a user's picture away. Used by the owner and by moderators.
+pub fn drop_picture(db: &Db, id: i64) -> Res<Vec<D1PreparedStatement>> {
+    Ok(vec![
+        db.stmt("DELETE FROM pictures WHERE user_id = ?1", &[V::I(id)])?,
+        db.stmt("UPDATE users SET picture = NULL WHERE id = ?1", &[V::I(id)])?,
+    ])
+}
+
+pub async fn remove_picture(db: &Db, me: &Viewer) -> Res<()> {
+    me.commit(db, drop_picture(db, me.id)?).await?;
+    Ok(())
+}
+
+/// One picture, for anyone who may see its owner.
+pub async fn picture(db: &Db, me: &Viewer, id: i64) -> Res<Picture> {
+    let sql = format!(
+        "SELECT p.jpeg FROM pictures p JOIN users u ON u.id = p.user_id \
+         WHERE p.id = ?2 AND u.status = 0 AND NOT {}",
+        blocked("u.id")
+    );
+    db.first(&sql, &[V::I(me.id), V::I(id)]).await?.ok_or_else(ApiError::not_found)
 }
 
 pub async fn signup(env: &Env, db: &Db, incoming: &Incoming, signed: &Signed) -> Res<Me> {
@@ -139,6 +222,8 @@ pub async fn signup(env: &Env, db: &Db, incoming: &Incoming, signed: &Signed) ->
         suspended: false,
         has_password: lock.is_some(),
         show_online: true,
+        show_following: true,
+        picture: None,
     })
 }
 
@@ -160,6 +245,8 @@ pub async fn me(db: &Db, viewer: &Viewer) -> Res<Me> {
         suspended: viewer.suspended,
         has_password: viewer.has_password,
         show_online: viewer.show_online,
+        show_following: viewer.show_following,
+        picture: viewer.picture,
     })
 }
 
@@ -182,6 +269,8 @@ pub async fn edit(db: &Db, me: &Viewer, edit: EditProfile) -> Res<Me> {
         suspended: false,
         has_password: me.has_password,
         show_online: me.show_online,
+        show_following: me.show_following,
+        picture: me.picture,
     })
 }
 
@@ -200,6 +289,8 @@ struct ProfileRow {
     follows_viewer: i64,
     viewer_blocks: i64,
     blocks_viewer: i64,
+    show_following: i64,
+    picture: Option<i64>,
 }
 
 /// A profile and its internal id. Anyone can still see that a blocked account
@@ -209,7 +300,7 @@ pub async fn profile(db: &Db, me: &Viewer, handle: &str) -> Res<(i64, Profile)> 
     let row: ProfileRow = db
         .first(
             "SELECT u.id, u.handle, u.display_name, u.bio, u.status, u.created_at, u.follower_count, \
-               u.following_count, u.post_count, \
+               u.following_count, u.post_count, u.show_following, u.picture, \
                EXISTS (SELECT 1 FROM follows WHERE follower_id = ?1 AND followee_id = u.id) AS viewer_follows, \
                EXISTS (SELECT 1 FROM follows WHERE follower_id = u.id AND followee_id = ?1) AS follows_viewer, \
                EXISTS (SELECT 1 FROM blocks WHERE blocker_id = ?1 AND blocked_id = u.id) AS viewer_blocks, \
@@ -238,6 +329,8 @@ pub async fn profile(db: &Db, me: &Viewer, handle: &str) -> Res<(i64, Profile)> 
             viewer_blocks: row.viewer_blocks == 1,
             blocks_viewer: row.blocks_viewer == 1,
             suspended,
+            following_hidden: row.show_following == 0 && row.id != me.id,
+            picture: row.picture.filter(|_| show),
         },
     ))
 }
@@ -259,7 +352,14 @@ pub async fn follow(env: &Env, db: &Db, me: &Viewer, handle: &str, on: bool) -> 
         if mine.is_some_and(|c| c.count >= MAX_FOLLOWING) {
             return Err(ApiError::invalid("You can follow up to 1,000 people."));
         }
-        db.stmt("INSERT OR IGNORE INTO follows (follower_id, followee_id) VALUES (?1, ?2)", &values)?
+        // Checked again inside the write, in case one of them just blocked the other.
+        db.stmt(
+            &format!(
+                "INSERT OR IGNORE INTO follows (follower_id, followee_id) SELECT ?1, ?2 WHERE NOT {}",
+                blocked("?2")
+            ),
+            &values,
+        )?
     } else {
         db.stmt("DELETE FROM follows WHERE follower_id = ?1 AND followee_id = ?2", &values)?
     };
@@ -299,6 +399,7 @@ struct Listed {
     id: i64,
     handle: String,
     display_name: String,
+    picture: Option<i64>,
 }
 
 fn user_page(mut rows: Vec<Listed>) -> Page<UserSummary> {
@@ -306,7 +407,10 @@ fn user_page(mut rows: Vec<Listed>) -> Page<UserSummary> {
     rows.truncate(PAGE_SIZE);
     let next = more.then(|| rows.last().map(|r| r.id)).flatten();
     Page {
-        items: rows.into_iter().map(|r| UserSummary { handle: r.handle, display_name: r.display_name }).collect(),
+        items: rows
+            .into_iter()
+            .map(|r| UserSummary { handle: r.handle, display_name: r.display_name, picture: r.picture })
+            .collect(),
         next,
     }
 }
@@ -321,13 +425,18 @@ pub async fn list(db: &Db, me: &Viewer, handle: &str, which: List, cursor: Optio
     if profile.blocks_viewer || profile.suspended {
         return Ok(Page { items: vec![], next: None });
     }
-    let (own, other) = match which {
-        List::Followers => ("followee_id", "follower_id"),
-        List::Following => ("follower_id", "followee_id"),
+    let (own, other, shown) = match which {
+        // Someone who hides whom they follow is missing from other people's
+        // lists of followers too. The person they follow does see them.
+        List::Followers => ("followee_id", "follower_id", "(u.show_following = 1 OR u.id = ?1 OR ?2 = ?1)"),
+        List::Following if profile.following_hidden => {
+            return Err(ApiError::new(403, "hidden", format!("@{} keeps this private.", profile.handle)));
+        }
+        List::Following => ("follower_id", "followee_id", "1"),
     };
     let sql = format!(
-        "SELECT u.id, u.handle, u.display_name FROM follows f JOIN users u ON u.id = f.{other} \
-         WHERE f.{own} = ?2 AND f.{other} > ?3 AND u.status = 0 AND NOT {} ORDER BY f.{other} LIMIT {}",
+        "SELECT u.id, u.handle, u.display_name, u.picture FROM follows f JOIN users u ON u.id = f.{other} \
+         WHERE f.{own} = ?2 AND f.{other} > ?3 AND u.status = 0 AND {shown} AND NOT {} ORDER BY f.{other} LIMIT {}",
         blocked("u.id"),
         PAGE_SIZE + 1
     );
@@ -336,7 +445,7 @@ pub async fn list(db: &Db, me: &Viewer, handle: &str, which: List, cursor: Optio
 
 pub async fn blocks(db: &Db, me: &Viewer, cursor: Option<i64>) -> Res<Page<UserSummary>> {
     let sql = format!(
-        "SELECT u.id, u.handle, u.display_name FROM blocks b JOIN users u ON u.id = b.blocked_id \
+        "SELECT u.id, u.handle, {SHOWN_NAME} AS display_name, NULL AS picture FROM blocks b JOIN users u ON u.id = b.blocked_id \
          WHERE b.blocker_id = ?1 AND b.blocked_id > ?2 AND u.status < 2 ORDER BY b.blocked_id LIMIT {}",
         PAGE_SIZE + 1
     );
@@ -357,7 +466,7 @@ pub async fn search(db: &Db, me: &Viewer, input: &str) -> Res<Page<UserSummary>>
         return Ok(Page { items: vec![], next: None });
     }
     let sql = format!(
-        "SELECT u.id, u.handle, u.display_name FROM users u WHERE u.handle >= ?2 AND u.handle < ?2 || '~' \
+        "SELECT u.id, u.handle, u.display_name, u.picture FROM users u WHERE u.handle >= ?2 AND u.handle < ?2 || '~' \
          AND u.status = 0 AND NOT {} ORDER BY u.handle LIMIT {PAGE_SIZE}",
         blocked("u.id")
     );
@@ -392,6 +501,8 @@ pub async fn delete(env: &Env, db: &Db, me: &Viewer, confirm: DeleteAccount) -> 
                 &id(),
             )?,
             db.stmt("DELETE FROM chats WHERE user_id = ?1", &id())?,
+            db.stmt("DELETE FROM pictures WHERE user_id = ?1", &id())?,
+            db.stmt("DELETE FROM notify_tokens WHERE user_id = ?1", &id())?,
             db.stmt("UPDATE reports SET detail = '' WHERE reporter_id = ?1", &id())?,
             db.stmt(
                 "INSERT OR IGNORE INTO retired_handles (handle_hash) VALUES (?1)",
@@ -399,7 +510,7 @@ pub async fn delete(env: &Env, db: &Db, me: &Viewer, confirm: DeleteAccount) -> 
             )?,
             db.stmt(
                 "UPDATE users SET status = 2, is_admin = 0, handle = '~' || id, display_name = 'Deleted account', \
-                 bio = '', public_key = 'deleted:' || id, password_check = NULL, vault = NULL WHERE id = ?1",
+                 bio = '', picture = NULL, public_key = 'deleted:' || id, password_check = NULL, vault = NULL WHERE id = ?1",
                 &id(),
             )?,
             db.stmt("DELETE FROM nonces WHERE user_id = ?1", &id())?,

@@ -167,6 +167,15 @@ pub async fn remove_post(db: &Db, me: &Viewer, post_id: i64) -> Res<()> {
     if rows::<Id>(&results[0])?.is_empty() { Err(ApiError::not_found()) } else { Ok(()) }
 }
 
+pub async fn remove_picture(db: &Db, me: &Viewer, handle: &str) -> Res<()> {
+    me.require_admin()?;
+    let (id, _) = users::profile(db, me, handle).await?;
+    let mut changes = users::drop_picture(db, id)?;
+    changes.push(log(db, me, "remove_picture", &format!("user:{id}"))?);
+    me.commit(db, changes).await?;
+    Ok(())
+}
+
 pub async fn set_suspended(db: &Db, me: &Viewer, handle: &str, suspended: bool) -> Res<()> {
     me.require_admin()?;
     let (id, _) = users::profile(db, me, handle).await?;

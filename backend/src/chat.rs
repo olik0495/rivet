@@ -6,6 +6,7 @@ use crate::{
     error::{ApiError, Res},
     feeds::blocked,
     hub::Live,
+    users::{SHOWN_NAME, SHOWN_PICTURE},
 };
 use rivet_types::api::{Chat, Conversation, Message, NewMessage, PAGE_SIZE, Page, UserSummary};
 use serde::Deserialize;
@@ -30,19 +31,20 @@ struct Peer {
     id: i64,
     handle: String,
     display_name: String,
+    picture: Option<i64>,
     public_key: String,
     can_chat: i64,
 }
 
 impl Peer {
     fn user(&self) -> UserSummary {
-        UserSummary { handle: self.handle.clone(), display_name: self.display_name.clone() }
+        UserSummary { handle: self.handle.clone(), display_name: self.display_name.clone(), picture: self.picture }
     }
 }
 
 async fn peer(db: &Db, me: &Viewer, handle: &str) -> Res<Peer> {
     let sql = format!(
-        "SELECT u.id, u.handle, u.display_name, u.public_key, {} AS can_chat FROM users u \
+        "SELECT u.id, u.handle, {SHOWN_NAME} AS display_name, {SHOWN_PICTURE} AS picture, u.public_key, {} AS can_chat FROM users u \
          WHERE u.handle = ?2 AND u.id <> ?1 AND u.status < 2 AND NOT {}",
         friends("u.id"),
         blocked("u.id")
@@ -68,6 +70,7 @@ pub async fn list(db: &Db, me: &Viewer) -> Res<Page<Chat>> {
     struct Listed {
         handle: String,
         display_name: String,
+        picture: Option<i64>,
         public_key: String,
         can_chat: i64,
         unread: i64,
@@ -77,7 +80,7 @@ pub async fn list(db: &Db, me: &Viewer) -> Res<Page<Chat>> {
         created_at: Option<i64>,
     }
     let sql = format!(
-        "SELECT u.handle, u.display_name, u.public_key, {} AS can_chat, c.unread, m.id, m.sender_id, m.body, m.created_at \
+        "SELECT u.handle, {SHOWN_NAME} AS display_name, {SHOWN_PICTURE} AS picture, u.public_key, {} AS can_chat, c.unread, m.id, m.sender_id, m.body, m.created_at \
          FROM chats c JOIN users u ON u.id = c.peer_id LEFT JOIN messages m ON m.id = c.last_id \
          WHERE c.user_id = ?1 AND u.status < 2 AND NOT {} ORDER BY c.last_id DESC LIMIT {MAX_CHATS}",
         friends("u.id"),
@@ -93,7 +96,7 @@ pub async fn list(db: &Db, me: &Viewer) -> Res<Page<Chat>> {
                 _ => None,
             };
             Chat {
-                user: UserSummary { handle: r.handle, display_name: r.display_name },
+                user: UserSummary { handle: r.handle, display_name: r.display_name, picture: r.picture },
                 public_key: r.public_key,
                 can_chat: r.can_chat == 1,
                 unread: r.unread,
@@ -111,9 +114,10 @@ pub async fn friend_list(db: &Db, me: &Viewer, cursor: Option<i64>) -> Res<Page<
         id: i64,
         handle: String,
         display_name: String,
+        picture: Option<i64>,
     }
     let sql = format!(
-        "SELECT u.id, u.handle, u.display_name FROM follows f JOIN users u ON u.id = f.followee_id \
+        "SELECT u.id, u.handle, u.display_name, u.picture FROM follows f JOIN users u ON u.id = f.followee_id \
          WHERE f.follower_id = ?1 AND f.followee_id > ?2 AND u.status = 0 \
          AND EXISTS (SELECT 1 FROM follows WHERE follower_id = u.id AND followee_id = ?1) \
          ORDER BY f.followee_id LIMIT {}",
@@ -123,7 +127,10 @@ pub async fn friend_list(db: &Db, me: &Viewer, cursor: Option<i64>) -> Res<Page<
     let more = found.len() > PAGE_SIZE;
     found.truncate(PAGE_SIZE);
     let next = more.then(|| found.last().map(|f| f.id)).flatten();
-    let items = found.into_iter().map(|f| UserSummary { handle: f.handle, display_name: f.display_name }).collect();
+    let items = found
+        .into_iter()
+        .map(|f| UserSummary { handle: f.handle, display_name: f.display_name, picture: f.picture })
+        .collect();
     Ok(Page { items, next })
 }
 
@@ -179,7 +186,7 @@ pub async fn send(env: &Env, db: &Db, me: &Viewer, handle: &str, new: NewMessage
     };
     let sent = Message { id, from: me.handle.clone(), body: new.body, created_at };
     if let Some(own) = rows::<Own>(&results[1])?.into_iter().next() {
-        let user = UserSummary { handle: me.handle.clone(), display_name: own.display_name };
+        let user = UserSummary { handle: me.handle.clone(), display_name: own.display_name, picture: me.picture };
         Live(env)
             .push(vec![
                 (peer.id, json!({ "type": "message", "user": user, "public_key": own.public_key, "message": sent })),

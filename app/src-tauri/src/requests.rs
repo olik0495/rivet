@@ -1,6 +1,6 @@
 //! Everything the interface may ask the server for. The web side names an
 //! operation; only this file decides which address that becomes.
-use rivet_types::api::{AdminAction, EditProfile, NewPost, NewReport, ResolveReport, Seen, ShowOnline};
+use rivet_types::api::{AdminAction, EditProfile, NewPost, NewReport, ResolveReport, Seen, Switch};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -37,20 +37,63 @@ pub enum Read {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Write {
-    Post { post: NewPost },
-    DeletePost { id: i64 },
-    Like { id: i64, on: bool },
-    Repost { id: i64, on: bool },
-    Follow { handle: String, on: bool },
-    Block { handle: String, on: bool },
-    EditProfile { profile: EditProfile },
-    Report { report: NewReport },
-    ResolveReport { id: i64, action: AdminAction },
-    RemovePost { id: i64 },
-    Suspend { handle: String, on: bool },
-    SeenChat { handle: String, last: i64 },
-    Unsend { id: i64 },
-    ShowOnline { on: bool },
+    Post {
+        post: NewPost,
+    },
+    DeletePost {
+        id: i64,
+    },
+    Like {
+        id: i64,
+        on: bool,
+    },
+    Repost {
+        id: i64,
+        on: bool,
+    },
+    Follow {
+        handle: String,
+        on: bool,
+    },
+    Block {
+        handle: String,
+        on: bool,
+    },
+    EditProfile {
+        profile: EditProfile,
+    },
+    Report {
+        report: NewReport,
+    },
+    ResolveReport {
+        id: i64,
+        action: AdminAction,
+    },
+    RemovePost {
+        id: i64,
+    },
+    Suspend {
+        handle: String,
+        on: bool,
+    },
+    SeenChat {
+        handle: String,
+        last: i64,
+    },
+    Unsend {
+        id: i64,
+    },
+    ShowOnline {
+        on: bool,
+    },
+    ShowFollowing {
+        on: bool,
+    },
+    RemovePicture,
+    /// For moderators.
+    RemovePictureOf {
+        handle: String,
+    },
 }
 
 fn encode(text: &str) -> String {
@@ -128,8 +171,13 @@ impl Write {
             }
             Write::Unsend { id } => ("DELETE", format!("/v1/messages/{id}"), None),
             Write::ShowOnline { on } => {
-                ("PUT", "/v1/me/online".into(), Some(serde_json::to_value(ShowOnline { on: *on })?))
+                ("PUT", "/v1/me/online".into(), Some(serde_json::to_value(Switch { on: *on })?))
             }
+            Write::ShowFollowing { on } => {
+                ("PUT", "/v1/me/following".into(), Some(serde_json::to_value(Switch { on: *on })?))
+            }
+            Write::RemovePicture => ("DELETE", "/v1/me/picture".into(), None),
+            Write::RemovePictureOf { handle } => ("DELETE", format!("/v1/admin/users/{}/picture", seg(handle)), None),
             Write::Suspend { handle, on } => (toggle(*on), format!("/v1/admin/users/{}/suspended", seg(handle)), None),
         })
     }

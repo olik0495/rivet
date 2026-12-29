@@ -3,10 +3,17 @@ use crate::{
     db::{Db, V},
     error::{ApiError, Res},
 };
+use chacha20poly1305::{
+    XChaCha20Poly1305,
+    aead::{Aead, Payload},
+};
 use ed25519_dalek::{Signature, VerifyingKey};
 use futures_util::TryStreamExt;
 use hmac::{Hmac, KeyInit, Mac};
-use rivet_types::signing::{self, HEADER_KEY, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP, NONCE_BYTES};
+use rivet_types::{
+    picture,
+    signing::{self, HEADER_KEY, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP, NONCE_BYTES},
+};
 use serde::Deserialize;
 use sha2::Sha256;
 use std::{cell::RefCell, net::IpAddr};
@@ -32,6 +39,8 @@ pub struct Incoming {
 }
 
 const MAX_BODY: usize = 8 * 1024;
+/// Only profile pictures need more room.
+const MAX_PICTURE_BODY: usize = picture::MAX_TEXT + 64;
 
 /// One IPv6 customer usually controls a whole /64, so that counts as one
 /// address. Otherwise they could dodge every limit by switching addresses.
@@ -44,10 +53,10 @@ fn network(ip: &str) -> String {
 
 /// Reads the body and stops as soon as it is too large, whatever length the
 /// request claimed to have.
-async fn read_body(req: &mut Request) -> Res<Vec<u8>> {
+async fn read_body(req: &mut Request, max: usize) -> Res<Vec<u8>> {
     let too_large = || ApiError::new(413, "too_large", "That request is too large.");
     let declared = req.headers().get("content-length")?.and_then(|n| n.parse::<usize>().ok());
-    if declared.is_some_and(|n| n > MAX_BODY) {
+    if declared.is_some_and(|n| n > max) {
         return Err(too_large());
     }
     let mut body = Vec::new();
@@ -56,7 +65,7 @@ async fn read_body(req: &mut Request) -> Res<Vec<u8>> {
     }
     let mut stream = req.stream()?;
     while let Some(chunk) = stream.try_next().await? {
-        if body.len() + chunk.len() > MAX_BODY {
+        if body.len() + chunk.len() > max {
             return Err(too_large());
         }
         body.extend_from_slice(&chunk);
@@ -73,7 +82,9 @@ impl Incoming {
             _ => return Err(ApiError::invalid("Missing host.")),
         };
         let method = req.method().to_string();
-        let body = if method == "GET" { Vec::new() } else { read_body(req).await? };
+        let path = url.path().trim_matches('/').to_owned();
+        let max = if path == "v1/me/picture" { MAX_PICTURE_BODY } else { MAX_BODY };
+        let body = if method == "GET" { Vec::new() } else { read_body(req, max).await? };
         let path_and_query = match url.query() {
             Some(q) => format!("{}?{q}", url.path()),
             None => url.path().to_owned(),
@@ -81,7 +92,7 @@ impl Incoming {
         Ok(Self {
             method,
             host,
-            path: url.path().trim_matches('/').to_owned(),
+            path,
             query: url.query_pairs().map(|(k, v)| (k.into_owned(), v.into_owned())).collect(),
             path_and_query,
             body,
@@ -157,6 +168,8 @@ struct UserRow {
     status: i64,
     has_password: i64,
     show_online: i64,
+    show_following: i64,
+    picture: Option<i64>,
 }
 
 /// The logged-in user. Every change they make goes through [`Viewer::commit`].
@@ -167,6 +180,8 @@ pub struct Viewer {
     pub suspended: bool,
     pub has_password: bool,
     pub show_online: bool,
+    pub show_following: bool,
+    pub picture: Option<i64>,
     code: RefCell<Option<(i64, String)>>,
 }
 
@@ -174,7 +189,8 @@ impl Viewer {
     async fn load(db: &Db, public_key: &str) -> Res<Self> {
         let row: Option<UserRow> = db
             .first(
-                "SELECT id, handle, is_admin, status, vault IS NOT NULL AS has_password, show_online \
+                "SELECT id, handle, is_admin, status, vault IS NOT NULL AS has_password, show_online, \
+                 show_following, picture \
                  FROM users WHERE public_key = ?1",
                 &[V::S(public_key)],
             )
@@ -187,6 +203,8 @@ impl Viewer {
             suspended: row.status != 0,
             has_password: row.has_password == 1,
             show_online: row.show_online == 1,
+            show_following: row.show_following == 1,
+            picture: row.picture,
             code: RefCell::new(None),
         })
     }
@@ -246,6 +264,41 @@ pub fn fingerprint(env: &Env, purpose: &str, message: &str) -> Res<String> {
     Ok(signing::encode(&mac(env, purpose, message)?.finalize().into_bytes()))
 }
 
+const SEALED: &str = "s1.";
+
+/// Locks a value with the server's secret before it's stored, so that a copy
+/// of the database alone is useless. The nonce is worked out from the content:
+/// the same value gives the same result, and nothing else is learned from it.
+fn seal_with(key: &[u8; 32], nonce: &[u8; 32], owner: &str, text: &str) -> Option<String> {
+    let nonce: [u8; 24] = nonce[..24].try_into().ok()?;
+    let cipher = XChaCha20Poly1305::new_from_slice(key).ok()?;
+    let locked = cipher.encrypt(&nonce.into(), Payload { msg: text.as_bytes(), aad: owner.as_bytes() }).ok()?;
+    Some(format!("{SEALED}{}", signing::encode(&[nonce.as_slice(), &locked].concat())))
+}
+
+fn open_with(key: &[u8; 32], owner: &str, stored: &str) -> Option<String> {
+    let bytes = signing::decode_any(stored.strip_prefix(SEALED)?)?;
+    let (nonce, locked) = bytes.split_at_checked(24)?;
+    let nonce: [u8; 24] = nonce.try_into().ok()?;
+    let cipher = XChaCha20Poly1305::new_from_slice(key).ok()?;
+    String::from_utf8(cipher.decrypt(&nonce.into(), Payload { msg: locked, aad: owner.as_bytes() }).ok()?).ok()
+}
+
+pub fn seal(env: &Env, owner: &str, text: &str) -> Res<String> {
+    let key = mac(env, "vault-key", "")?.finalize().into_bytes().into();
+    let nonce = mac(env, "vault-nonce", &format!("{owner}\n{text}"))?.finalize().into_bytes().into();
+    seal_with(&key, &nonce, owner, text).ok_or_else(|| ApiError::internal("seal"))
+}
+
+/// Values stored before v0.1.2 aren't sealed yet. The daily cleanup does that.
+pub fn unseal(env: &Env, owner: &str, stored: String) -> Res<String> {
+    if !stored.starts_with(SEALED) {
+        return Ok(stored);
+    }
+    let key = mac(env, "vault-key", "")?.finalize().into_bytes().into();
+    open_with(&key, owner, &stored).ok_or_else(|| ApiError::internal("unseal: was SERVER_SECRET changed?"))
+}
+
 /// Challenges are signed instead of stored, so asking for one costs no writes.
 pub fn new_challenge(env: &Env, public_key: &str) -> Res<String> {
     if signing::decode::<32>(public_key).is_none() {
@@ -285,7 +338,20 @@ pub async fn forget_expired(db: &Db) -> Res<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::network;
+    use super::{network, open_with, seal_with};
+
+    #[test]
+    fn sealed_values_need_the_secret_and_the_right_owner() {
+        let (key, nonce) = ([1; 32], [2; 32]);
+        let stored = seal_with(&key, &nonce, "ada", "locked key").unwrap_or_default();
+        assert!(stored.starts_with("s1.") && !stored.contains("locked"));
+        assert_eq!(open_with(&key, "ada", &stored).as_deref(), Some("locked key"));
+        assert_eq!(open_with(&[3; 32], "ada", &stored), None);
+        assert_eq!(open_with(&key, "bob", &stored), None);
+        for bad in ["", "s1.", "s1.AAAA", "locked key"] {
+            assert_eq!(open_with(&key, "ada", bad), None);
+        }
+    }
 
     #[test]
     fn one_ipv6_customer_counts_once() {

@@ -65,6 +65,7 @@ export class App {
     this.socket.onmessage = ({ data }) => {
       const m = JSON.parse(data);
       if (m.id) { this.waiting.get(m.id)?.(m); this.waiting.delete(m.id); }
+      if (m.method === "Page.fileChooserOpened") this.chooser = m.params.backendNodeId;
       if (m.method === "Runtime.exceptionThrown") this.errors.push(`${this.name}: ${m.params.exceptionDetails.exception?.description ?? m.params.exceptionDetails.text}`);
       if (m.method === "Log.entryAdded" && m.params.entry.level === "error") this.errors.push(`${this.name}: ${m.params.entry.text} ${m.params.entry.url ?? ""}`);
     };
@@ -72,6 +73,8 @@ export class App {
     await this.cdp("Runtime.enable");
     await this.cdp("Log.enable");
     await this.cdp("Page.enable");
+    // Both windows count as the one in front, whatever else is on this screen.
+    if (this.child) await this.cdp("Emulation.setFocusEmulationEnabled", { enabled: true });
     // GitHub's Windows machines have a small window and animations turned off.
     // RIVET_TEST_SIZE=1028x749 RIVET_TEST_CALM=1 gives the same here.
     if (process.env.RIVET_TEST_CALM) await this.calm(true);
@@ -126,6 +129,17 @@ export class App {
       return last;`);
     for (let n = 1; n <= clicks; n++)
       for (const type of ["mousePressed", "mouseReleased"]) await this.cdp("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: n });
+  }
+
+  /** Clicks something that opens the system's file window, and answers with a file instead. */
+  async pick(selector, text, file) {
+    this.chooser = null;
+    await this.cdp("Page.setInterceptFileChooserDialog", { enabled: true });
+    await this.click(selector, text);
+    for (let i = 0; i < 50 && !this.chooser; i++) await sleep(100);
+    if (!this.chooser) throw new Error(`${this.name}: no file window opened`);
+    await this.cdp("DOM.setFileInputFiles", { files: [file], backendNodeId: this.chooser });
+    await this.cdp("Page.setInterceptFileChooserDialog", { enabled: false });
   }
 
   doubleClick = (selector) => this.click(selector, "", 2);

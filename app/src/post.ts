@@ -4,14 +4,15 @@ import { h, icon, toast, type Icon } from "./dom";
 import { avatar, fullTime, number, rich, time } from "./format";
 import { inlineVideo, still } from "./inline";
 import { forget, refreshInbox } from "./live";
+import { forgetScreens, isKept } from "./router";
 import { state } from "./state";
 import type { EmbeddedPost, FeedItem, Media, Post, Toggled, User } from "./types";
 
-/** Keeps every visible copy of a post in step. */
+/** Keeps every copy of a post in step, also on screens you can go back to. */
 const copies = new Set<{ post: Post; el: HTMLElement; draw: () => void }>();
 export function patch(id: number, change: Partial<Post>): void {
+  tidy();
   for (const copy of copies) {
-    if (!copy.el.isConnected) { copies.delete(copy); continue; }
     if (copy.post.id !== id) continue;
     // Drawing again would cut a running animation short.
     const same = Object.entries(change).every(([key, value]) => copy.post[key as keyof Post] === value);
@@ -19,12 +20,19 @@ export function patch(id: number, change: Partial<Post>): void {
   }
 }
 
+function tidy(): void {
+  for (const copy of copies) if (!copy.el.isConnected && !isKept(copy.el)) copies.delete(copy);
+}
+
 export function onCopies(post: Post, el: HTMLElement, draw: () => void): void {
   copies.add({ post, el, draw });
+  // Cards are added before they are on screen, so tidy up only after a while.
+  if (copies.size % 400 === 0) setTimeout(tidy, 2000);
 }
 
 export function removed(id: number): void {
   document.querySelectorAll(`[data-post="${id}"]`).forEach((el) => el.replaceWith(unavailable()));
+  forgetScreens();
 }
 
 export const unavailable = () => h("div", { class: "unavailable" }, "This post is unavailable.");
@@ -98,6 +106,7 @@ export function block(handle: string, done?: () => void): void {
   confirm(`Block @${handle}?`, "You won't see each other's posts, and any follows between you end. They can tell if they visit your profile.", "Block", async () => {
     await write({ kind: "block", handle, on: true });
     document.querySelectorAll(`[data-author="${handle}"]`).forEach((el) => el.remove());
+    forgetScreens();
     forget(handle);
     void refreshInbox();
     toast(`Blocked @${handle}.`);

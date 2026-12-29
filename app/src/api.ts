@@ -15,6 +15,10 @@ export const demoLogin = (account: number) => invoke<Loaded<Me>>("demo_login", {
 export const read = <T>(request: Read) => invoke<Loaded<T>>("read", { request });
 export const write = <T>(request: Write) => invoke<T>("write", { request });
 export const sendMessage = (handle: string, text: string) => invoke<ChatMessage>("send_message", { handle, text });
+export const loadPicture = (id: number) => invoke<string | null>("picture", { id });
+export const setPicture = (data: string) => invoke<number>("set_picture", { data });
+export const notify = (name: string) => invoke<boolean>("notify", { name });
+export const setNotifications = (on: boolean, ask: boolean) => invoke<boolean>("set_notifications", { on, ask });
 export const typing = (handle: string) => invoke<void>("typing", { handle });
 export const liveStop = () => invoke<void>("live_stop");
 export function liveStart(hear: (event: LiveEvent) => void): Promise<void> {

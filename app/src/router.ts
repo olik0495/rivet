@@ -1,4 +1,5 @@
 import { h } from "./dom";
+import { state } from "./state";
 
 export interface View { title: string; node: HTMLElement; /** Called when the view leaves the screen. */ leave?: () => void; /** Called when it comes back. */ enter?: () => void }
 type Render = (parts: string[], query: URLSearchParams) => View;
@@ -10,25 +11,34 @@ let main: HTMLElement; // what scrolls
 let slot: HTMLElement; // where the screen goes
 let render: Render;
 let changed: (path: string) => void;
+/** Steps in the history from before the last login belong to someone else. */
+let run = 0;
 
 export const path = () => location.hash.slice(1) || "/home";
 
 export function startRouter(scroller: HTMLElement, place: HTMLElement, draw: Render, onchange: (path: string) => void): void {
   main = scroller; slot = place; render = draw; changed = onchange; current = null; kept.clear();
-  show(history.state?.key ?? 0, false, "swap");
+  run = Date.now();
+  history.replaceState({ key: 0, run }, "");
+  show(0, false, "swap");
 }
 
 export function go(to: string, replace = false): void {
   if (to === path() && !replace) { main.scrollTo({ top: 0 }); refresh(); return; }
   const before = path();
   const key = replace ? (current?.key ?? 0) : (current?.key ?? 0) + 1;
-  history[replace ? "replaceState" : "pushState"]({ key }, "", `#${to}`);
+  history[replace ? "replaceState" : "pushState"]({ key, run }, "", `#${to}`);
   show(key, false, replace || (ROOTS.has(root(to)) && ROOTS.has(root(before))) ? "swap" : "forward");
 }
 
 export function refresh(): void {
   if (current) { kept.delete(current.key); show(current.key, false, "still"); }
 }
+
+/** Screens that were kept in memory are drawn again when you go back to them. */
+export const forgetScreens = () => kept.clear();
+/** Whether something belongs to a screen you can still go back to. */
+export const isKept = (el: Node) => [...kept.values()].some((k) => k.view.node.contains(el));
 
 export const back = () => (current && current.key > 0 ? history.back() : go("/home", true));
 
@@ -58,7 +68,12 @@ function show(key: number, restore: boolean, move: Move): void {
   if (heading && !main.contains(document.activeElement)) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
 }
 
-addEventListener("popstate", (e) => { if (main) { const key = e.state?.key ?? 0; show(key, true, key < (current?.key ?? 0) ? "back" : "forward"); } });
+addEventListener("popstate", (e) => {
+  if (!main || !state.me) return;
+  if (e.state?.run !== run) { kept.clear(); history.replaceState({ key: 0, run }, "", "#/home"); show(0, false, "swap"); return; }
+  const key = e.state.key;
+  show(key, true, key < (current?.key ?? 0) ? "back" : "forward");
+});
 document.addEventListener("click", (e) => {
   const link = (e.target as Element).closest?.("a[href^='#/']");
   if (!link || e.defaultPrevented) return;

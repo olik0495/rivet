@@ -2,6 +2,7 @@ import { h, svg, type Child } from "./dom";
 import { openLink } from "./api";
 import { toast } from "./dom";
 import { isOnline } from "./live";
+import { picture } from "./pictures";
 import type { User } from "./types";
 
 const short = new Intl.DateTimeFormat("en", { day: "numeric", month: "short" });
@@ -80,14 +81,31 @@ function paint(handle: string): { id: string; fill: SVGElement } {
   return { id, fill: svg("linearGradient", { id, gradientTransform: `rotate(${turn} .5 .5)` }, svg("stop", { offset: 0, "stop-color": from }), svg("stop", { offset: 1, "stop-color": to })) };
 }
 
-export function avatar(user: Pick<User, "handle">): SVGElement {
+/** Their picture, or a letter on their own colours when they have none. */
+export function avatar(user: Pick<User, "handle" | "picture">): SVGElement {
   const { id, fill } = paint(user.handle);
   const letter = svg("text", { x: 24, y: 31.500 });
   letter.textContent = /[a-z]/i.exec(user.handle)?.[0]?.toUpperCase() ?? "·";
   // The dot sits on the edge of the circle and shows only while they're online.
-  return svg("svg", { viewBox: "0 0 48 48", class: `avatar${isOnline(user.handle) ? " online" : ""}`, "data-user": user.handle, "aria-hidden": "true" }, fill,
-    svg("rect", { width: 48, height: 48, rx: 24, fill: `url(#${id})` }), letter,
-    svg("g", { class: "dot" }, svg("circle", { class: "wave", cx: 41, cy: 41, r: 6 }), svg("circle", { cx: 41, cy: 41, r: 7 })));
+  const dot = svg("g", { class: "dot" }, svg("circle", { class: "wave", cx: 41, cy: 41, r: 6 }), svg("circle", { cx: 41, cy: 41, r: 7 }));
+  const plain = svg("g", {}, svg("rect", { width: 48, height: 48, rx: 24, fill: `url(#${id})` }), letter);
+  const el = svg("svg", { viewBox: "0 0 48 48", class: `avatar${isOnline(user.handle) ? " online" : ""}`, "data-user": user.handle, "aria-hidden": "true" }, fill, plain, dot);
+  const show = (href: string | null, late = false) => {
+    if (!href) return;
+    // The thin ring keeps a dark picture visible on the black background.
+    dot.before(svg("g", { class: late ? "late" : "" }, svg("image", { href, width: 48, height: 48, class: "photo" }), svg("circle", { class: "edge", cx: 24, cy: 24, r: 23.5 })));
+    setTimeout(() => plain.remove(), late ? 300 : 0);
+  };
+  if (user.picture) {
+    const found = picture(user.picture);
+    if (found instanceof Promise) void found.then((href) => show(href, true)); else show(found);
+  }
+  return el;
+}
+
+/** Draws someone's face again wherever it's on screen. */
+export function redraw(user: User): void {
+  document.querySelectorAll(`.avatar[data-user="${user.handle}"]`).forEach((el) => el.replaceWith(avatar(user)));
 }
 
 /** The wide picture behind a profile, in the same colours. */

@@ -10,4 +10,6 @@ VALUES ('mod_demo', 'Moderator', '7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E', 
 INSERT INTO nonces (user_id, ts, nonce) SELECT id, 1000, 'test-old' FROM users ORDER BY id LIMIT 1;
 INSERT INTO nonces (user_id, ts, nonce) SELECT id, unixepoch(), 'test-new' FROM users ORDER BY id LIMIT 1;
 INSERT INTO signup_log (day, ip_hash, n) VALUES (1, 'test', 1), (unixepoch() / 86400, 'test', 1);
+-- A vault from before v0.1.2, which the cleanup has to seal.
+UPDATE users SET vault = 'old-vault' WHERE handle = 'mod_demo';
 INSERT INTO login_log (day, who, kind, n) VALUES (1, 'test', 'test', 1), (unixepoch() / 86400, 'test', 'test', 1);

@@ -7,6 +7,9 @@ pub const PAGE_SIZE: usize = 20;
 pub struct UserSummary {
     pub handle: String,
     pub display_name: String,
+    /// The id of their profile picture, if they have one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,6 +25,44 @@ pub struct Me {
     /// Whether followers may see when this account is online.
     #[serde(default)]
     pub show_online: bool,
+    /// Whether others may see whom this account follows.
+    #[serde(default = "yes")]
+    pub show_following: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<i64>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A new profile picture, or one that was asked for. See [`crate::picture`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Picture {
+    pub jpeg: String,
+}
+
+/// The id the server gave a new picture.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PictureId {
+    pub picture: i64,
+}
+
+/// A random code a phone uses to ask for news while Rivet is closed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NotifyToken {
+    pub token: String,
+}
+
+/// Unread messages, without what they say: the server can't read them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct News {
+    /// The newest unread message, or 0.
+    pub newest: i64,
+    /// Names of the people who wrote, newest first. At most four.
+    pub from: Vec<String>,
 }
 
 /// `body` is encrypted between the two people. See `rivet_client::chat`.
@@ -49,7 +90,7 @@ pub struct Seen {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ShowOnline {
+pub struct Switch {
     pub on: bool,
 }
 
@@ -89,6 +130,11 @@ pub struct Profile {
     pub viewer_blocks: bool,
     pub blocks_viewer: bool,
     pub suspended: bool,
+    /// True when this person doesn't let the viewer see whom they follow.
+    #[serde(default)]
+    pub following_hidden: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

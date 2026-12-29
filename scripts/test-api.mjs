@@ -24,17 +24,18 @@ try {
   d1(state, ["execute", "rivet", "--file", join(root, "scripts", "test-seed.sql")]);
   backend = await start({ state, port, config: "wrangler.test.toml", quiet: true });
   // The daily cleanup, checked first because sign-ups and posts also clean up.
-  const old = "SELECT (SELECT COUNT(*) FROM nonces WHERE nonce LIKE 'test-%') AS codes, (SELECT COUNT(*) FROM signup_log) AS signups, (SELECT COUNT(*) FROM login_log) AS logins";
+  const old = "SELECT (SELECT COUNT(*) FROM nonces WHERE nonce LIKE 'test-%') AS codes, (SELECT COUNT(*) FROM signup_log) AS signups, (SELECT COUNT(*) FROM login_log) AS logins, (SELECT COUNT(*) FROM users WHERE vault IS NOT NULL AND vault NOT LIKE 's1.%') AS bare";
   const count = () => JSON.parse(d1(state, ["execute", "rivet", "--json", "--command", old]))[0].results[0];
   const before = count();
   const cleanup = await fetch(`http://127.0.0.1:${port}/cdn-cgi/handler/scheduled`);
   const after = count();
-  if (!cleanup.ok || before.codes !== 2 || before.signups !== 2 || before.logins !== 2 || after.codes !== 1 || after.signups !== 1 || after.logins !== 1)
+  if (!cleanup.ok || before.codes !== 2 || before.signups !== 2 || before.logins !== 2 || after.codes !== 1 || after.signups !== 1 || after.logins !== 1 || before.bare !== 1 || after.bare !== 0)
     throw new Error(`The daily cleanup didn't work: ${cleanup.status} ${JSON.stringify({ before, after })}`);
-  console.log("The daily cleanup removes only expired rows.");
+  console.log("The daily cleanup removes only expired rows and seals old vaults.");
   if ((await compiled) !== 0) throw new Error("The tests don't compile.");
   const args = ["test", "-q", "-p", "rivet-e2e", "--", ...process.argv.slice(2)];
   status = run("cargo", args, { env: { ...env, RIVET_TEST_API: `http://127.0.0.1:${port}` } }).status ?? 1;
+  if (count().bare !== 0) { console.error("An account key was stored without the server's seal."); status = 1; }
   const errors = backend.log().split("\n").filter((l) => /internal error|\[ERROR\]|Uncaught|panicked/i.test(l));
   if (errors.length) {
     console.error(`The backend logged ${errors.length} unexpected error(s):\n${errors.slice(0, 20).join("\n")}`);

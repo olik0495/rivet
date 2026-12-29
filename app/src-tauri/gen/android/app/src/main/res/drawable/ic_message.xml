@@ -1,0 +1,6 @@
+<!-- The rivet, in one colour, for the status bar. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="48" android:viewportHeight="48">
+    <path android:fillColor="#ffffff" android:pathData="M24,2.500a9.500,9.500 0 1,1 0,19a9.500,9.500 0 1,1 0,-19z" />
+    <path android:fillColor="#ffffff" android:pathData="M24,24a6.500,6.500 0 0,1 6.500,6.500v8.500a6.500,6.500 0 0,1 -13,0v-8.500a6.500,6.500 0 0,1 6.500,-6.500z" />
+</vector>

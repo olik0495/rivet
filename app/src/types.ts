@@ -1,9 +1,10 @@
 // Mirrors crates/types/src/api.rs.
-export interface User { handle: string; display_name: string }
-export interface Me extends User { bio: string; is_admin: boolean; suspended: boolean; has_password?: boolean; show_online?: boolean }
+export interface User { handle: string; display_name: string; /** The id of their profile picture. */ picture?: number | null }
+export interface Me extends User { bio: string; is_admin: boolean; suspended: boolean; has_password?: boolean; show_online?: boolean; show_following?: boolean }
 export interface Profile extends User {
   bio: string; created_at: number; followers: number; following: number; posts: number; is_me: boolean;
   viewer_follows: boolean; follows_viewer: boolean; viewer_blocks: boolean; blocks_viewer: boolean; suspended: boolean;
+  /** They don't let you see whom they follow. */ following_hidden?: boolean;
 }
 export interface Media { url: string; poster: string | null; credit: string | null }
 export interface EmbeddedPost { id: number; author: User; body: string; media: Media | null; created_at: number }
@@ -57,6 +58,8 @@ export type Write =
   | { kind: "edit_profile"; profile: { display_name: string; bio: string } }
   | { kind: "seen_chat"; handle: string; last: number }
   | { kind: "unsend"; id: number }
-  | { kind: "show_online"; on: boolean }
+  | { kind: "show_online" | "show_following"; on: boolean }
+  | { kind: "remove_picture" }
+  | { kind: "remove_picture_of"; handle: string }
   | { kind: "report"; report: { post_id?: number; handle?: string; reason: string; detail: string } }
   | { kind: "resolve_report"; id: number; action: "dismiss" | "remove_post" | "suspend_user" };

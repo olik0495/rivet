@@ -4,10 +4,12 @@ import { asError, checkUpdate, info, resume } from "./api";
 import { closeTop, compose } from "./dialogs";
 import { h, icon, logo, wordmark, type Icon } from "./dom";
 import { avatar } from "./format";
+import { startNotifications } from "./notifications";
 import { empty, failure } from "./list";
-import { go, page, path, startRouter, type View } from "./router";
+import { updateMe } from "./face";
+import { go, page, path, refresh, startRouter, type View } from "./router";
 import { APP, state } from "./state";
-import type { Me } from "./types";
+import type { Me, Update } from "./types";
 import { endLive, goLive, markOnline, unread } from "./live";
 import { chat, chats } from "./views/chats";
 import { clips } from "./views/clips";
@@ -58,13 +60,15 @@ function enter(me: Me): void {
     badge.textContent = n > 99 ? "99+" : String(n);
     links[3]!.setAttribute("aria-label", n ? `Chats, ${n} unread` : "Chats");
   };
+  const name = h("b", null, me.display_name);
+  renamed = () => { name.textContent = state.me?.display_name ?? ""; };
   const slot = h("main", { class: "slot" });
   const side = rail();
   const scroller = h("div", { id: "view" }, slot, side.node);
   app.replaceChildren(h("div", { class: "shell" },
     h("nav", { class: "side", "aria-label": "Main" }, h("a", { class: "brand", href: "#/home", "aria-label": `${APP} home` }, logo(), h("span", null, wordmark())), links,
       h("button", { class: "button new", title: "New post", "aria-label": "New post", onclick: () => compose() }, icon("compose"), h("span", null, "Post")),
-      h("a", { class: "account", href: `#/u/${me.handle}`, tabindex: -1, "aria-hidden": "true" }, avatar(me), h("span", null, h("b", null, me.display_name), `@${me.handle}`))),
+      h("a", { class: "account", href: `#/u/${me.handle}`, tabindex: -1, "aria-hidden": "true" }, avatar(me), h("span", null, name, `@${me.handle}`))),
     scroller));
   if (me.suspended) app.prepend(h("div", { class: "note", role: "alert" }, "Your account is suspended. You can read, but not post or interact."));
   startRouter(scroller, slot, route, (now) => {
@@ -79,10 +83,21 @@ function enter(me: Me): void {
     document.body.dataset.view = root;
   });
   goLive();
+  offerUpdate();
+  startNotifications();
 }
 
 let count = () => {};
 document.addEventListener("rivet:inbox", () => count());
+let renamed = () => {};
+document.addEventListener("rivet:me", () => renamed());
+
+/** Shown above every screen, also when nobody is logged in yet. */
+let update: Update | null = null;
+function offerUpdate(): void {
+  app.querySelector(":scope > .update")?.remove();
+  if (update) app.prepend(updateBanner(update));
+}
 
 function leave(notice?: string): void {
   state.me = null;
@@ -90,6 +105,7 @@ function leave(notice?: string): void {
   delete document.body.dataset.view;
   history.replaceState({ key: 0 }, "", "#/home");
   app.replaceChildren(welcome(enter, notice));
+  offerUpdate();
 }
 
 addEventListener("keydown", (e) => {
@@ -106,14 +122,21 @@ async function start(): Promise<void> {
   app.replaceChildren(h("div", { class: "splash", role: "status", "aria-label": "Starting" }, logo()));
   try {
     state.info = await info();
+    checkUpdate(false).then((found) => { update = found; if (!document.querySelector(".splash[role=status]")) offerUpdate(); }, () => {});
     const loaded = await resume();
     if (!loaded) return leave();
     if (path() === "/") history.replaceState({ key: 0 }, "", "#/home");
     enter(loaded.data);
+    // Started without a connection: get the real account as soon as there is one.
+    if (loaded.stale) document.addEventListener("rivet:hello", () => void resume().then((now) => {
+      if (!now || now.stale || now.data.handle !== state.me?.handle) return;
+      updateMe(now.data);
+      if (path() === "/settings") refresh();
+    }, () => {}), { once: true });
   } catch (e) {
     app.replaceChildren(h("main", { class: "splash" }, failure(asError(e), () => void start())));
+    offerUpdate();
     return;
   }
-  checkUpdate(false).then((u) => u && app.prepend(updateBanner(u)), () => {});
 }
 void start();

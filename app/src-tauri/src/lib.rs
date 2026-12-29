@@ -4,6 +4,8 @@ mod cache;
 mod chats;
 mod clips;
 mod live;
+mod notify;
+mod pictures;
 mod requests;
 mod updates;
 mod vault;
@@ -16,7 +18,7 @@ use rivet_types::{
     validate,
 };
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
@@ -97,6 +99,15 @@ fn fresh(state: &State, key: Option<&str>, data: Value) -> Loaded {
         state.cache.put(key, &data.to_string());
     }
     Loaded { data, stale: None, saved_at: None }
+}
+
+/// Keeps the saved account in step with a change, for the next start without a connection.
+fn update_saved(state: &State, change: &Value) {
+    let saved = state.cache.get("me").and_then(|(text, _)| serde_json::from_str::<Value>(&text).ok());
+    if let (Some(Value::Object(mut me)), Some(change)) = (saved, change.as_object()) {
+        me.extend(change.clone());
+        state.cache.put("me", &Value::Object(me).to_string());
+    }
 }
 
 fn to_value(me: &Me) -> Res<Value> {
@@ -244,6 +255,7 @@ async fn export_key(app: AppHandle, handle: String, passphrase: String) -> Res<b
 #[tauri::command]
 async fn logout(app: AppHandle) -> Res<()> {
     let state = app.state::<State>();
+    notify::forget(&app).await;
     in_vault(&app, Vault::delete).await?;
     state.line.stop().await;
     state.peers.clear();
@@ -282,7 +294,17 @@ async fn read(state: tauri::State<'_, State>, request: Read) -> Res<Loaded> {
 async fn write(state: tauri::State<'_, State>, request: Write) -> Res<Value> {
     let key = state.key().await?;
     let (method, path, body) = request.parts().map_err(|_| ClientError::new("invalid", "Invalid request."))?;
-    state.api.call(&key, method, &path, body.as_ref()).await
+    let answer: Value = state.api.call(&key, method, &path, body.as_ref()).await?;
+    if state.key().await?.public_key() == key.public_key() {
+        match &request {
+            Write::EditProfile { .. } => update_saved(&state, &answer),
+            Write::ShowOnline { on } => update_saved(&state, &json!({ "show_online": on })),
+            Write::ShowFollowing { on } => update_saved(&state, &json!({ "show_following": on })),
+            Write::RemovePicture => update_saved(&state, &json!({ "picture": null })),
+            _ => {}
+        }
+    }
+    Ok(answer)
 }
 
 #[tauri::command]
@@ -351,7 +373,15 @@ fn web_client() -> reqwest::Result<reqwest::Client> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // A second copy would tell about every message twice. Tests run two on purpose.
+    #[cfg(desktop)]
+    let builder = if cfg!(debug_assertions) {
+        builder
+    } else {
+        builder.plugin(tauri_plugin_single_instance::init(|app, _, _| notify::come_forward(app)))
+    };
+    let builder = builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
@@ -375,6 +405,8 @@ pub fn run() {
             });
             Ok(())
         });
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(notify::plugin());
     #[cfg(debug_assertions)]
     let builder = builder.invoke_handler(tauri::generate_handler![
         info,
@@ -393,6 +425,10 @@ pub fn run() {
         live::live_start,
         live::live_stop,
         live::typing,
+        notify::notify,
+        notify::set_notifications,
+        pictures::picture,
+        pictures::set_picture,
         check_clip,
         check_update,
         install_update,
@@ -417,6 +453,10 @@ pub fn run() {
         live::live_start,
         live::live_stop,
         live::typing,
+        notify::notify,
+        notify::set_notifications,
+        pictures::picture,
+        pictures::set_picture,
         check_clip,
         check_update,
         install_update,

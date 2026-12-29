@@ -32,6 +32,17 @@ class MainActivity : TauriActivity() {
     }
   }
 
+  override fun onStart() {
+    super.onStart()
+    News.onScreen = true
+    News.clear(this)
+  }
+
+  override fun onStop() {
+    News.onScreen = false
+    super.onStop()
+  }
+
   override fun onWebViewCreate(webView: WebView) {
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
       override fun handleOnBackPressed() {

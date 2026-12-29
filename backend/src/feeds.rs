@@ -32,6 +32,7 @@ struct Row {
     ord: i64,
     r_handle: Option<String>,
     r_name: Option<String>,
+    r_pic: Option<i64>,
     p_ok: Option<i64>,
     p_id: Option<i64>,
     p_body: Option<String>,
@@ -46,6 +47,7 @@ struct Row {
     quotes: Option<i64>,
     a_handle: Option<String>,
     a_name: Option<String>,
+    a_pic: Option<i64>,
     liked: i64,
     reposted: i64,
     quote_of: Option<i64>,
@@ -58,10 +60,11 @@ struct Row {
     q_created: Option<i64>,
     qa_handle: Option<String>,
     qa_name: Option<String>,
+    qa_pic: Option<i64>,
 }
 
-fn user(handle: Option<String>, name: Option<String>) -> Option<UserSummary> {
-    Some(UserSummary { handle: handle?, display_name: name? })
+fn user(handle: Option<String>, name: Option<String>, picture: Option<i64>) -> Option<UserSummary> {
+    Some(UserSummary { handle: handle?, display_name: name?, picture })
 }
 
 impl Row {
@@ -71,7 +74,7 @@ impl Row {
                 .then(|| {
                     Some(EmbeddedPost {
                         id: self.q_id?,
-                        author: user(self.qa_handle, self.qa_name)?,
+                        author: user(self.qa_handle, self.qa_name, self.qa_pic)?,
                         body: self.q_body.unwrap_or_default(),
                         media: self.q_media.map(|url| Media { url, poster: self.q_poster, credit: self.q_credit }),
                         created_at: self.q_created?,
@@ -83,7 +86,7 @@ impl Row {
             .then(|| {
                 Some(Post {
                     id: self.p_id?,
-                    author: user(self.a_handle, self.a_name)?,
+                    author: user(self.a_handle, self.a_name, self.a_pic)?,
                     body: self.p_body.unwrap_or_default(),
                     media: self.p_media.map(|url| Media { url, poster: self.p_poster, credit: self.p_credit }),
                     created_at: self.p_created?,
@@ -98,7 +101,7 @@ impl Row {
                 })
             })
             .flatten();
-        FeedItem { item_id: self.item_id, reposted_by: user(self.r_handle, self.r_name), post }
+        FeedItem { item_id: self.item_id, reposted_by: user(self.r_handle, self.r_name, self.r_pic), post }
     }
 }
 
@@ -107,16 +110,16 @@ impl Row {
 async fn fill(db: &Db, page: &str, values: &[V<'_>]) -> Res<Vec<Row>> {
     let sql = format!(
         "WITH page (id, author_id, repost_of, ord) AS MATERIALIZED ({page}) \
-         SELECT page.id AS item_id, page.ord, ru.handle AS r_handle, ru.display_name AS r_name, \
+         SELECT page.id AS item_id, page.ord, ru.handle AS r_handle, ru.display_name AS r_name, ru.picture AS r_pic, \
            p.id AS p_id, p.body AS p_body, p.media_url AS p_media, p.poster_url AS p_poster, p.credit AS p_credit, \
            p.created_at AS p_created, p.reply_to AS p_reply_to, p.like_count AS likes, p.reply_count AS replies, \
            p.repost_count AS reposts, p.quote_count AS quotes, p.quote_of, \
-           a.handle AS a_handle, a.display_name AS a_name, \
+           a.handle AS a_handle, a.display_name AS a_name, a.picture AS a_pic, \
            (p.deleted_at IS NULL AND a.status = 0 AND NOT {hidden_author}) AS p_ok, \
            EXISTS (SELECT 1 FROM likes WHERE user_id = ?1 AND post_id = p.id) AS liked, \
            EXISTS (SELECT 1 FROM posts x WHERE x.author_id = ?1 AND x.repost_of = p.id) AS reposted, \
            q.id AS q_id, q.body AS q_body, q.media_url AS q_media, q.poster_url AS q_poster, q.credit AS q_credit, \
-           q.created_at AS q_created, qa.handle AS qa_handle, qa.display_name AS qa_name, \
+           q.created_at AS q_created, qa.handle AS qa_handle, qa.display_name AS qa_name, qa.picture AS qa_pic, \
            (q.deleted_at IS NULL AND qa.status = 0 AND NOT {hidden_quoted}) AS q_ok \
          FROM page \
          LEFT JOIN users ru ON page.repost_of IS NOT NULL AND ru.id = page.author_id \

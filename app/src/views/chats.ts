@@ -2,7 +2,7 @@ import { asError, read, sendMessage, typing, write } from "../api";
 import { menu, report, type MenuItem } from "../dialogs";
 import { h, icon, toast } from "../dom";
 import { avatar, clock, day, fullTime, number, rich, time } from "../format";
-import { clearUnread, file, inbox, isOnline, refreshInbox, talk } from "../live";
+import { clearUnread, file, inbox, isOnline, refreshInbox, talk, watching } from "../live";
 import { arrive, empty, failure, skeleton, staleNote } from "../list";
 import { block } from "../post";
 import { back, go, type View } from "../router";
@@ -105,6 +105,7 @@ export function chat(handle: string): View {
   function options(anchor: HTMLElement, message: ChatMessage): void {
     const items: MenuItem[] = [];
     if (message.text) items.push({ label: "Copy text", run: () => void navigator.clipboard.writeText(message.text!).then(() => toast("Copied."), () => toast("Copying isn't available.")) });
+    if (drawn.get(message.id)?.classList.contains("failed")) items.push({ label: "Try again", run: () => { error.textContent = ""; void deliver(message.id, message.text!); } });
     if (message.mine && message.id > 0)
       items.push({ label: "Unsend", danger: true, run: async () => {
         try { await write({ kind: "unsend", id: message.id }); remove(message.id); void refreshInbox(); } catch (e) { toast(asError(e).message); }
@@ -224,7 +225,7 @@ export function chat(handle: string): View {
     clearTimeout(seeing);
     seeing = setTimeout(() => {
       const newest = [...messages].reverse().find((m) => m.id > 0);
-      if (!showing || document.hidden || !newest || !inbox.find((c) => c.user.handle === handle)?.unread) return;
+      if (!showing || !watching() || !newest || !inbox.find((c) => c.user.handle === handle)?.unread) return;
       clearUnread(handle);
       write({ kind: "seen_chat", handle, last: newest.id }).catch(() => {});
     }, 500);
@@ -246,12 +247,17 @@ export function chat(handle: string): View {
       box.scrollTo({ top: box.scrollHeight - height, behavior: "instant" });
       watch.unobserve(top);
       if (next !== null) watch.observe(top);
-    } catch { next = null; } finally { loading = false; }
+      top.replaceChildren();
+    } catch (e) {
+      watch.unobserve(top);
+      top.replaceChildren(h("p", { class: "hint" }, `${asError(e).message} `, h("button", { class: "link", onclick: () => { top.replaceChildren(); void older(); } }, "Try again")));
+    } finally { loading = false; }
   }
 
   async function load(quiet = false): Promise<void> {
     if (loading) return;
     loading = true;
+    const before = messages.filter((m) => m.id > 0).map((m) => m.id);
     if (!quiet) lines.replaceChildren(skeleton(3));
     try {
       const loaded = await read<Conversation>({ kind: "chat", handle });
@@ -259,7 +265,10 @@ export function chat(handle: string): View {
       user = loaded.data.user;
       drawWho(); drawStatus(); allow(loaded.data.can_chat);
       if (quiet) {
-        // Only what was missed while the connection was gone.
+        // Only what was missed while the connection was gone: messages taken back, and new ones.
+        const there = new Set(loaded.data.items.map((m) => m.id));
+        const oldest = loaded.data.next === null ? 0 : loaded.data.items.at(-1)?.id ?? 0;
+        if (!loaded.stale) before.filter((id) => id >= oldest && !there.has(id)).forEach(remove);
         const last = [...messages].reverse().find((m) => m.id > 0)?.id ?? 0;
         if (loaded.data.items.length && loaded.data.items.at(-1)!.id <= last + 1) { loaded.data.items.filter((m) => m.id > last).reverse().forEach((m) => add(m)); seen(); return; }
         if (!loaded.data.items.length) return;
