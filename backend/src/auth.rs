@@ -155,6 +155,7 @@ struct UserRow {
     handle: String,
     is_admin: i64,
     status: i64,
+    has_password: i64,
 }
 
 /// The logged-in user. Every change they make goes through [`Viewer::commit`].
@@ -163,13 +164,17 @@ pub struct Viewer {
     pub handle: String,
     pub is_admin: bool,
     pub suspended: bool,
+    pub has_password: bool,
     code: RefCell<Option<(i64, String)>>,
 }
 
 impl Viewer {
     async fn load(db: &Db, public_key: &str) -> Res<Self> {
         let row: Option<UserRow> = db
-            .first("SELECT id, handle, is_admin, status FROM users WHERE public_key = ?1", &[V::S(public_key)])
+            .first(
+                "SELECT id, handle, is_admin, status, vault IS NOT NULL AS has_password FROM users WHERE public_key = ?1",
+                &[V::S(public_key)],
+            )
             .await?;
         let row = row.ok_or_else(|| ApiError::new(401, "no_account", "There's no account for this key."))?;
         Ok(Self {
@@ -177,6 +182,7 @@ impl Viewer {
             handle: row.handle,
             is_admin: row.is_admin == 1 && row.status == 0,
             suspended: row.status != 0,
+            has_password: row.has_password == 1,
             code: RefCell::new(None),
         })
     }
@@ -262,11 +268,12 @@ pub async fn login(env: &Env, db: &Db, host: &str, login: &rivet_types::api::Log
     Ok(viewer)
 }
 
-/// Deletes used codes and sign-up fingerprints that are no longer needed.
+/// Deletes used codes, and sign-up and login fingerprints that are no longer needed.
 pub async fn forget_expired(db: &Db) -> Res<()> {
     db.batch(vec![
         db.stmt("DELETE FROM nonces WHERE ts < ?1", &[V::I(now() - NONCE_KEEP_SECONDS)])?,
         db.stmt("DELETE FROM signup_log WHERE day < ?1", &[V::I(now() / 86_400 - 1)])?,
+        db.stmt("DELETE FROM login_log WHERE day < ?1", &[V::I(now() / 86_400 - 1)])?,
     ])
     .await?;
     Ok(())

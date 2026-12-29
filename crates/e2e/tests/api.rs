@@ -22,7 +22,12 @@ async fn user(name: &str) -> User {
     let handle = format!("{name}_{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let (api, key) = (api(), Keypair::generate().unwrap());
     let me: Me = api
-        .call(&key, "POST", "/v1/signup", Some(&Signup { handle: handle.clone(), display_name: name.into() }))
+        .call(
+            &key,
+            "POST",
+            "/v1/signup",
+            Some(&Signup { handle: handle.clone(), display_name: name.into(), password: None }),
+        )
         .await
         .unwrap();
     assert_eq!(me.handle, handle);
@@ -175,7 +180,9 @@ fn reqwest_like(origin: &str, path: &str, headers: &[(&str, &str)], body: &str) 
 async fn signup_rules() {
     let ada = user("ada").await;
     let signup = |key: Keypair, handle: String| async move {
-        api().call::<Me>(&key, "POST", "/v1/signup", Some(&Signup { handle, display_name: "X".into() })).await
+        api()
+            .call::<Me>(&key, "POST", "/v1/signup", Some(&Signup { handle, display_name: "X".into(), password: None }))
+            .await
     };
     let new = || Keypair::generate().unwrap();
     assert_eq!(signup(new(), ada.handle.to_uppercase()).await.unwrap_err().code, "handle_taken");
@@ -189,6 +196,71 @@ async fn signup_rules() {
     assert_eq!(ada.fails("POST", "/v1/posts", Some(json!({ "body": "\u{200D}\u{2800}" }))).await, "invalid");
     let me: Me = ada.send("PUT", "/v1/me", json!({ "display_name": "  Ada  ", "bio": "<b>hi</b>" })).await;
     assert_eq!((me.display_name.as_str(), me.bio.as_str()), ("Ada", "<b>hi</b>"));
+}
+
+async fn with_password(handle: &str, password: &str) -> Result<(Keypair, Me), rivet_client::ClientError> {
+    let key = Keypair::generate().unwrap();
+    let lock = rivet_client::derive(handle, password).await?.lock(&key)?;
+    let new = Signup { handle: handle.into(), display_name: String::new(), password: Some(lock) };
+    let me = api().call(&key, "POST", "/v1/signup", Some(&new)).await?;
+    Ok((key, me))
+}
+
+#[tokio::test]
+async fn username_and_password_open_the_account() {
+    let (key, me) = with_password("Pat_Login", "correct horse").await.unwrap();
+    assert_eq!((me.handle.as_str(), me.display_name.as_str(), me.has_password), ("pat_login", "Pat_Login", true));
+    let api = api();
+    let found = api.key_from_password("@PAT_login", "correct horse").await.unwrap();
+    assert_eq!(found.public_key(), key.public_key());
+    assert!(api.login(&found).await.unwrap().has_password);
+    // A wrong password and an unknown name look the same.
+    for (name, password) in [("pat_login", "wrong horse"), ("nobody_here", "correct horse"), ("!", "x")] {
+        assert_eq!(api.key_from_password(name, password).await.unwrap_err().code, "wrong_password");
+    }
+
+    // A new password replaces the old one.
+    let lock = rivet_client::derive("pat_login", "battery staple").await.unwrap().lock(&key).unwrap();
+    let _: Done = api.call(&key, "PUT", "/v1/me/password", Some(&lock)).await.unwrap();
+    assert_eq!(api.key_from_password("pat_login", "correct horse").await.unwrap_err().code, "wrong_password");
+    assert_eq!(api.key_from_password("pat_login", "battery staple").await.unwrap().public_key(), key.public_key());
+
+    // Deleting the account takes the password with it.
+    let _: Done = api.call(&key, "DELETE", "/v1/me", Some(&json!({ "confirm_handle": "pat_login" }))).await.unwrap();
+    assert_eq!(api.key_from_password("pat_login", "battery staple").await.unwrap_err().code, "wrong_password");
+}
+
+#[tokio::test]
+async fn accounts_from_the_first_version_can_add_a_password() {
+    let old = user("old").await;
+    assert!(!old.get::<Me>("/v1/me").await.has_password);
+    assert_eq!(old.api.key_from_password(&old.handle, "whatever 1").await.unwrap_err().code, "no_password");
+    let lock = rivet_client::derive(&old.handle, "correct horse").await.unwrap().lock(&old.key).unwrap();
+    for (check, vault) in [("short", lock.vault.as_str()), (lock.check.as_str(), "short"), ("", "")] {
+        let bad = json!({ "check": check, "vault": vault });
+        assert_eq!(old.fails("PUT", "/v1/me/password", Some(bad)).await, "invalid");
+    }
+    let _: Done = old.api.call(&old.key, "PUT", "/v1/me/password", Some(&lock)).await.unwrap();
+    assert!(old.get::<Me>("/v1/me").await.has_password);
+    let found = old.api.key_from_password(&old.handle, "correct horse").await.unwrap();
+    assert_eq!(found.public_key(), old.key.public_key());
+}
+
+#[tokio::test]
+async fn password_guessing_is_limited() {
+    let (key, _) = with_password("guess_me", "correct horse").await.unwrap();
+    let check = rivet_client::derive("guess_me", "wrong horse").await.unwrap().check;
+    let api = api();
+    let ask = json!({ "username": "guess_me", "check": check }).to_string().into_bytes();
+    let mut codes = Vec::new();
+    for _ in 0..8 {
+        codes.push(code(&api.send_raw(None, "POST", "/v1/auth/password", ask.clone()).await.unwrap()));
+    }
+    assert_eq!(codes[..6], vec!["wrong_password"; 6]);
+    assert_eq!(codes[6..], vec!["login_limited"; 2]);
+    // Even the right password has to wait, but a logged-in device doesn't.
+    assert_eq!(api.key_from_password("guess_me", "correct horse").await.unwrap_err().code, "login_limited");
+    assert_eq!(api.login(&key).await.unwrap().handle, "guess_me");
 }
 
 #[tokio::test]
@@ -460,7 +532,14 @@ async fn deleting_an_account_erases_it() {
     let again = |handle: String| {
         let ada = &ada;
         async move {
-            ada.api.call::<Me>(&ada.key, "POST", "/v1/signup", Some(&Signup { handle, display_name: "A".into() })).await
+            ada.api
+                .call::<Me>(
+                    &ada.key,
+                    "POST",
+                    "/v1/signup",
+                    Some(&Signup { handle, display_name: "A".into(), password: None }),
+                )
+                .await
         }
     };
     assert_eq!(again(ada.handle.clone()).await.unwrap_err().code, "handle_taken");

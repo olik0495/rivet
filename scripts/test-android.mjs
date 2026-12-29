@@ -46,18 +46,20 @@ try {
   const web = phone.webView();
   check(web.y > 0 && web.bottom < size[1], "the page stays clear of the status bar and navigation bar");
 
-  await phone.fill("input[placeholder=ada_lovelace]", uma);
-  await phone.fill("input[placeholder='Ada Lovelace']", "Uma Phone");
-  await phone.click(".check input");
+  await phone.fill("input[autocomplete=username]", uma);
+  await phone.fill("input[autocomplete=new-password]", "correct horse");
   await phone.click("button[type=submit]", "Create account");
-  await phone.text("Back up your key");
+  await phone.text("It's quiet here");
   step("signed up, over HTTP to this computer (debug build)");
 
+  await phone.go("/settings");
+  await phone.click(".setting .button", "Save a backup file");
   await phone.fill("dialog input[autocomplete=new-password]", "correct horse battery");
   await phone.fill("dialog .field:nth-of-type(2) input", "correct horse battery");
   await phone.click("dialog button[type=submit]");
   await phone.tapSystem((n) => /^save$/i.test(n.text), "the system's Save button");
   await phone.text("Backup saved");
+  await phone.go("/home");
   await shot("02-home");
   step("key backup saved with Android's own file window");
 
@@ -167,7 +169,19 @@ check(await phone.eval("return document.hidden && [...document.querySelectorAll(
   await phone.go("/settings");
   await phone.click(".setting .button", "Log out");
   await phone.click("dialog .danger", "Log out");
-  await phone.click("[role=tab]", "I have an account");
+  await phone.click("[role=tab]", "Log in");
+  await phone.fill("input[autocomplete=username]", uma);
+  await phone.fill("input[autocomplete=current-password]", "correct horse");
+  await shot("09-login");
+  await phone.click("button[type=submit]", "Log in");
+  await phone.text(`Hello from a phone ${suffix}`);
+  step("logged out, then back in with the username and password");
+
+  await phone.go("/settings");
+  await phone.click(".setting .button", "Log out");
+  await phone.click("dialog .danger", "Log out");
+  await phone.click("[role=tab]", "Log in");
+  await phone.click("form .link", "Use a backup file instead");
   await phone.click("button", "Choose backup file");
   await phone.tapSystem((n) => n.text.startsWith(`rivet-key-${uma}`), "the backup in Android's file window");
   await phone.until("document.querySelector('form textarea').value.length > 50", "the backup's contents");

@@ -56,10 +56,12 @@ impl From<worker::Error> for ApiError {
             Self::new(429, "rate_limited", "You're doing that a lot. Please wait a little and try again.")
         } else if has("rivet:signup_limited") {
             Self::new(429, "signup_limited", "Too many new accounts today. Please try again tomorrow.")
+        } else if has("rivet:login_limited") {
+            Self::new(429, "login_limited", "Too many login attempts today. Please try again tomorrow.")
         } else if has("nonces.") {
             Self::new(401, "replayed", "This request was already used.")
         } else if has("users.handle") {
-            Self::new(409, "handle_taken", "That handle is already taken.")
+            Self::new(409, "handle_taken", "That username is already taken.")
         } else if has("users.public_key") {
             Self::new(409, "key_in_use", "This key already has an account. Log in instead.")
         } else if has("daily row") || has("free tier") {
@@ -78,6 +80,7 @@ mod tests {
     fn database_errors_become_clear_answers() {
         for (text, code) in [
             ("D1_ERROR: rivet:rate_limited: SQLITE_CONSTRAINT", "rate_limited"),
+            ("D1_ERROR: rivet:login_limited: SQLITE_CONSTRAINT", "login_limited"),
             ("D1_ERROR: UNIQUE constraint failed: nonces.user_id, nonces.ts, nonces.nonce", "replayed"),
             ("D1_ERROR: UNIQUE constraint failed: users.handle", "handle_taken"),
             ("Your account has exceeded D1's free tier daily row read limit.", "daily_limit"),

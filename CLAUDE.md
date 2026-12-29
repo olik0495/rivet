@@ -5,7 +5,7 @@ Microblog and vertical clips. Tauri 2 app, Rust Worker, D1. Setup, deployment an
 ## Structure
 
 - `crates/types`: request and response types, validation, and the text that gets signed. Used by both sides.
-- `crates/client`: signed API client and the encrypted key backup. `crates/e2e`: API tests.
+- `crates/client`: signed API client, password login (`password.rs`) and the encrypted backup file. `crates/e2e`: API tests.
 - `backend/src`: the Worker. `lib.rs` lists every route. `media.rs` has the `MediaStorage` trait for a future upload host.
 - `migrations`: D1 schema, counters and limits. Never edit a migration that has been deployed; add a new one.
 - `app/src`: TypeScript UI without a framework. `styles.css` holds the whole look: true black, one coral accent (`--hot`), sidebar on wide windows and a bottom bar under 700px. `inline.ts` plays videos in feeds, `views/clips.ts` the full-screen ones. `app/src-tauri/src`: keys, cache, signing, API calls, updates.
@@ -32,6 +32,8 @@ Before a commit, run formatting, both clippy runs and the tests for whatever cha
 - Only parameterised SQL. Validate in `crates/types` and again on the server.
 - Only one video plays at a time, always muted at first, and videos off screen are unloaded.
 - UI text goes through `h()` and `rich()`, never `innerHTML`.
+- Password login: Argon2id splits the password into a check value (stored as a keyed hash) and a key that unlocks `users.vault`. The server must never receive the password or the unlocking key. The salt is the username, so usernames can't change. v0.1.0 accounts have no password (`has_password` is false) and v0.1.0 apps still sign up without one: keep both working.
+- The UI says "username"; the code and the API say `handle`.
 - The UI never sees the private key and never picks an API path: `read` and `write` in `requests.rs` map names to paths.
 - Desktop-only code, such as the updater, sits behind `#[cfg(desktop)]` and a target-specific dependency.
 - Plain HTTP works in debug builds only.

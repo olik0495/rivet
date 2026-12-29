@@ -22,13 +22,29 @@ const suffix = Date.now().toString(36).slice(-5);
 const [uma, theo] = [`uma_${suffix}`, `theo_${suffix}`];
 let backend, a, b, failed = false;
 
-async function signUp(app, handle, name) {
-  await app.fill("input[placeholder=ada_lovelace]", handle);
-  await app.fill("input[placeholder='Ada Lovelace']", name);
-  await app.click(".check input");
-  await app.until("document.querySelector('.check input').checked", "the checkbox to be ticked");
+const password = "correct horse";
+async function signUp(app, handle) {
+  await app.fill("input[autocomplete=username]", handle);
+  await app.fill("input[autocomplete=new-password]", "short");
   await app.click("button[type=submit]", "Create account");
-  await app.text("Back up your key");
+  await app.text("at least 8 characters");
+  await app.fill("input[autocomplete=new-password]", password);
+  await app.click(".secret button", "Show");
+  await app.until("document.querySelector('.secret input').type === 'text'", "the password to show");
+  await app.click("button[type=submit]", "Create account");
+  await app.text("It's quiet here");
+}
+async function logOut(app, warning) {
+  await app.go("/settings");
+  await app.click(".setting .button", "Log out");
+  await app.text(warning);
+  await app.click("dialog .danger", "Log out");
+  await app.click("[role=tab]", "Log in");
+}
+async function logIn(app, handle, secret) {
+  await app.fill("input[autocomplete=username]", handle);
+  await app.fill("input[autocomplete=current-password]", secret);
+  await app.click("button[type=submit]", "Log in");
 }
 
 try {
@@ -49,16 +65,20 @@ try {
 
   await a.text("Create account");
   await shot(a, "01-welcome");
-  await Promise.all([signUp(a, uma, "Uma Test"), signUp(b, theo, "Theo Test")]);
+  await Promise.all([signUp(a, uma), signUp(b, theo)]);
+  step("two people signed up with a username and password");
+
+  await a.go("/settings");
+  await a.click(".setting .button", "Save a backup file");
+  await a.text("forget your password");
   await shot(a, "02-backup");
-  step("two people signed up");
 
   await a.fill("dialog input[autocomplete=new-password]", "correct horse battery");
   await a.fill("dialog .field:nth-of-type(2) input", "correct horse battery");
   await a.click("dialog button[type=submit]");
   await a.text("Backup saved");
-  await b.click("dialog button[aria-label=Close]");
-  step("key exported");
+  await a.go("/home");
+  step("backup file saved");
 
   await a.text("It's quiet here");
   await shot(a, "03-empty-home");
@@ -270,12 +290,54 @@ try {
   await b.until("document.querySelector('.post')", "posts after reconnecting");
   step("recovers when the server is back");
 
-  // Move Uma's account to the second device with the backup file.
+  // Uma's account on the second device: with the password, then with the backup file.
+  await logOut(b, "and your password to log in again");
+  await shot(b, "19-login");
+  await logIn(b, uma, "wrong horse");
+  await b.text("Wrong username or password");
+  await logIn(b, uma.toUpperCase(), password);
+  await b.text(`@${uma}`);
+  step("the password logs in on another device, a wrong one doesn't");
+
   await b.go("/settings");
-  await b.click(".setting .button", "Log out");
-  await b.text("this account will be lost for good");
-  await b.click("dialog .danger", "Log out");
-  await b.click("[role=tab]", "I have an account");
+  await b.click(".setting .button", "Change password");
+  await b.text("already logged in stay logged in");
+  await b.fill("dialog input[autocomplete=new-password]", "battery staple");
+  await shot(b, "20-change-password");
+  await b.click("dialog button[type=submit]", "Save password");
+  await b.text("Password saved");
+  await logOut(b, "and your password to log in again");
+  await logIn(b, uma, password);
+  await b.text("Wrong username or password");
+  await logIn(b, uma, "battery staple");
+  await b.text(`@${uma}`);
+  step("after changing the password only the new one works");
+
+  // Like someone who comes from v0.1.0, the demo accounts have no password.
+  await logOut(b, "and your password to log in again");
+  await b.click(".demo button", "Ada");
+  await b.text("Bruno Demo");
+  await b.go("/u/ada");
+  await b.text("Set a password, so you can");
+  await shot(b, "21-no-password");
+  await logOut(b, "this account will be lost for good");
+  await logIn(b, "ada", password);
+  await b.text("no password yet");
+  await b.click(".demo button", "Ada");
+  await b.text("Bruno Demo");
+  await b.go("/u/ada");
+  await b.click(".note button", "Set a password");
+  await b.fill("dialog input[autocomplete=new-password]", password);
+  await b.click("dialog button[type=submit]", "Save password");
+  await b.text("Password saved");
+  await b.until("!document.querySelector('.note')", "the reminder to go away");
+  await logOut(b, "and your password to log in again");
+  await logIn(b, "ada", password);
+  await b.text("Bruno Demo");
+  step("an account without a password is asked to set one");
+
+  await logOut(b, "and your password to log in again");
+  await b.click("form .link", "Use a backup file instead");
   b.backup = a.backup;
   await b.eval(`document.querySelector("form textarea").value = ${JSON.stringify((await import("node:fs")).readFileSync(a.backup, "utf8"))}`);
   await b.fill("input[type=password]", "wrong passphrase");

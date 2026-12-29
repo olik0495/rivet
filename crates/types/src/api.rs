@@ -16,6 +16,9 @@ pub struct Me {
     pub bio: String,
     pub is_admin: bool,
     pub suspended: bool,
+    /// False for accounts from v0.1.0 that only have a key so far.
+    #[serde(default)]
+    pub has_password: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,7 +103,40 @@ pub struct Thread {
 #[serde(deny_unknown_fields)]
 pub struct Signup {
     pub handle: String,
+    /// Empty means "same as the username".
+    #[serde(default)]
     pub display_name: String,
+    /// Missing in v0.1.0, which only had keys.
+    #[serde(default)]
+    pub password: Option<PasswordLock>,
+}
+
+/// What the server keeps for password logins. See `rivet_client::password`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordLock {
+    /// Proves the password was right. The server stores only a keyed hash.
+    pub check: String,
+    /// The account's key, locked with the password.
+    pub vault: String,
+}
+
+impl PasswordLock {
+    pub const CHECK_BYTES: usize = 32;
+    /// A 24-byte nonce, the 32-byte key and a 16-byte tag.
+    pub const VAULT_BYTES: usize = 24 + 32 + 16;
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PasswordLogin {
+    pub username: String,
+    pub check: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Vault {
+    pub vault: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

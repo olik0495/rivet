@@ -11,7 +11,7 @@ mod users;
 use auth::{Incoming, Viewer};
 use db::Db;
 use error::{ApiError, Res};
-use rivet_types::api::{Challenge, ChallengeRequest, Done, Login, ResolveReport};
+use rivet_types::api::{Challenge, ChallengeRequest, Done, Login, PasswordLogin, ResolveReport};
 use serde::Serialize;
 use worker::{Context, Env, Request, Response, ScheduleContext, ScheduledEvent, console_error, event};
 
@@ -92,6 +92,10 @@ async fn route(req: &mut Request, env: &Env, db: &Db) -> Res<Response> {
             let viewer = auth::login(env, db, &incoming.host, &login).await?;
             return json(users::me(db, &viewer).await?);
         }
+        ("POST", ["v1", "auth", "password"]) => {
+            let login: PasswordLogin = incoming.json()?;
+            return json(users::password_login(env, db, &incoming, &login).await?);
+        }
         ("POST", ["v1", "signup"]) => {
             let signed = auth::verify_request(req, &incoming)?;
             return json(users::signup(env, db, &incoming, &signed).await?);
@@ -118,6 +122,7 @@ async fn signed_in(incoming: &Incoming, method: &str, path: &[&str], env: &Env, 
         ("GET", ["v1", "me"]) => json(users::me(db, me).await?),
         ("PUT", ["v1", "me"]) => json(users::edit(db, me, incoming.json()?).await?),
         ("DELETE", ["v1", "me"]) => done(users::delete(env, db, me, incoming.json()?).await?),
+        ("PUT", ["v1", "me", "password"]) => done(users::set_password(env, db, me, incoming.json()?).await?),
         ("GET", ["v1", "blocks"]) => json(users::blocks(db, me, incoming.cursor()?).await?),
 
         ("GET", ["v1", "feed", "home"]) => json(feeds::home(db, me, incoming.cursor()?).await?),

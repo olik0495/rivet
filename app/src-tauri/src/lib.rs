@@ -8,8 +8,11 @@ mod vault;
 
 use cache::Cache;
 use requests::{Read, Write};
-use rivet_client::{ApiClient, ClientError, Keypair, keyfile};
-use rivet_types::api::{DeleteAccount, Done, Me, Signup};
+use rivet_client::{ApiClient, ClientError, Keypair, keyfile, password};
+use rivet_types::{
+    api::{DeleteAccount, Done, Me, Signup},
+    validate,
+};
 use serde::Serialize;
 use serde_json::Value;
 use std::time::Duration;
@@ -112,8 +115,10 @@ async fn resume(app: AppHandle) -> Res<Option<Loaded>> {
 }
 
 #[tauri::command]
-async fn signup(app: AppHandle, handle: String, display_name: String) -> Res<Loaded> {
+async fn signup(app: AppHandle, username: String, password: String) -> Res<Loaded> {
     let state = app.state::<State>();
+    let handle = validate::handle(&username).map_err(|m| ClientError::new("invalid", m))?;
+    password::check_new(&handle, &password)?;
     // Save the key before the account exists. If the connection drops halfway,
     // the next try uses the same key instead of losing the account.
     let key = match in_vault(&app, Vault::load).await? {
@@ -126,13 +131,48 @@ async fn signup(app: AppHandle, handle: String, display_name: String) -> Res<Loa
             key
         }
     };
-    let me: Me = match state.api.call(&key, "POST", "/v1/signup", Some(&Signup { handle, display_name })).await {
-        Err(e) if e.code == "key_in_use" => state.api.login(&key).await?,
+    let lock = rivet_client::derive(&handle, &password).await?.lock(&key)?;
+    // The name shown on posts starts out as the username, as it was typed.
+    let display_name = username.trim().trim_start_matches('@').to_owned();
+    let new = Signup { handle: handle.clone(), display_name, password: Some(lock) };
+    let me: Me = match state.api.call(&key, "POST", "/v1/signup", Some(&new)).await {
+        // An earlier try got through, but its answer was lost.
+        Err(e) if e.code == "key_in_use" || e.code == "handle_taken" => match state.api.login(&key).await {
+            Ok(me) if e.code == "key_in_use" || me.handle == handle => {
+                save_password(&state, &key, me, &password).await?
+            }
+            _ => return Err(e),
+        },
         other => other?,
     };
     state.cache.clear();
     *state.key.write().await = Some(key);
     Ok(fresh(&state, Some("me"), to_value(&me)?))
+}
+
+async fn save_password(state: &State, key: &Keypair, mut me: Me, password: &str) -> Res<Me> {
+    let lock = rivet_client::derive(&me.handle, password).await?.lock(key)?;
+    let _: Done = state.api.call(key, "PUT", "/v1/me/password", Some(&lock)).await?;
+    me.has_password = true;
+    Ok(me)
+}
+
+/// Sets or changes the password. Being logged in is enough, so someone who
+/// forgot it can still pick a new one on a device they use.
+#[tauri::command]
+async fn set_password(app: AppHandle, password: String) -> Res<Loaded> {
+    let state = app.state::<State>();
+    let key = state.key().await?;
+    let me: Me = state.api.get(&key, "/v1/me").await?;
+    password::check_new(&me.handle, &password)?;
+    let me = save_password(&state, &key, me, &password).await?;
+    Ok(fresh(&state, Some("me"), to_value(&me)?))
+}
+
+#[tauri::command]
+async fn login(app: AppHandle, username: String, password: String) -> Res<Loaded> {
+    let key = app.state::<State>().api.key_from_password(&username, &password).await?;
+    adopt(&app, key).await
 }
 
 async fn adopt(app: &AppHandle, key: Keypair) -> Res<Loaded> {
@@ -330,6 +370,8 @@ pub fn run() {
         info,
         resume,
         signup,
+        login,
+        set_password,
         import_key,
         pick_backup,
         export_key,
@@ -348,6 +390,8 @@ pub fn run() {
         info,
         resume,
         signup,
+        login,
+        set_password,
         import_key,
         pick_backup,
         export_key,

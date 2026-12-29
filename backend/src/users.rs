@@ -6,8 +6,11 @@ use crate::{
     posts::{self, Count},
 };
 use rivet_types::{
-    api::{DeleteAccount, EditProfile, Me, PAGE_SIZE, Page, Profile, Signup, Toggled, UserSummary},
-    validate,
+    api::{
+        DeleteAccount, EditProfile, Me, PAGE_SIZE, Page, PasswordLock, PasswordLogin, Profile, Signup, Toggled,
+        UserSummary, Vault,
+    },
+    signing, validate,
 };
 use serde::Deserialize;
 use worker::Env;
@@ -18,10 +21,80 @@ fn handle_hash(env: &Env, handle: &str) -> Res<String> {
     auth::fingerprint(env, "retired-handle", handle)
 }
 
+/// Checks the shape of a password lock and returns what gets stored. The check
+/// is already as hard to guess as a key; hashing it with the server's secret
+/// means a copy of the database can't be used to log in or to guess passwords.
+fn stored_lock(env: &Env, handle: &str, lock: &PasswordLock) -> Res<(String, String)> {
+    let whole = signing::decode::<{ PasswordLock::CHECK_BYTES }>(&lock.check).is_some()
+        && signing::decode::<{ PasswordLock::VAULT_BYTES }>(&lock.vault).is_some();
+    if !whole {
+        return Err(ApiError::invalid("The password couldn't be read."));
+    }
+    Ok((password_hash(env, handle, &lock.check)?, lock.vault.clone()))
+}
+
+fn password_hash(env: &Env, handle: &str, check: &str) -> Res<String> {
+    auth::fingerprint(env, "password", &format!("{handle}\n{check}"))
+}
+
+/// Hands out the locked key to whoever knows the password. Every attempt
+/// counts towards a daily limit first, in the same transaction.
+pub async fn password_login(env: &Env, db: &Db, incoming: &Incoming, login: &PasswordLogin) -> Res<Vault> {
+    #[derive(Deserialize)]
+    struct Row {
+        password_check: Option<String>,
+        vault: Option<String>,
+    }
+    let wrong = || ApiError::new(401, "wrong_password", "Wrong username or password.");
+    let handle = validate::handle(&login.username).map_err(|_| wrong())?;
+    let day = now() / 86_400;
+    let who = |kind: &str, value: &str| auth::fingerprint(env, "login", &format!("{day}\n{kind}\n{value}"));
+    let count = "INSERT INTO login_log (day, who, kind, n) VALUES (?1, ?2, ?3, 1) \
+                 ON CONFLICT (day, who) DO UPDATE SET n = n + 1";
+    let (ip, user) = ("logins_ip_day", "logins_user_day");
+    let results = db
+        .batch(vec![
+            db.stmt(count, &[V::I(day), V::S(&who(ip, &incoming.network)?), V::S(ip)])?,
+            db.stmt(count, &[V::I(day), V::S(&who(user, &handle)?), V::S(user)])?,
+            db.stmt("SELECT password_check, vault FROM users WHERE handle = ?1", &[V::S(&handle)])?,
+        ])
+        .await?;
+    let row = rows::<Row>(&results[2])?.into_iter().next().ok_or_else(wrong)?;
+    let (Some(check), Some(vault)) = (row.password_check, row.vault) else {
+        return Err(ApiError::new(
+            409,
+            "no_password",
+            "This account has no password yet. Set one in Settings on the device where you're logged in, or use your backup file.",
+        ));
+    };
+    if password_hash(env, &handle, &login.check)? != check {
+        return Err(wrong());
+    }
+    Ok(Vault { vault })
+}
+
+pub async fn set_password(env: &Env, db: &Db, me: &Viewer, lock: PasswordLock) -> Res<()> {
+    let (check, vault) = stored_lock(env, &me.handle, &lock)?;
+    me.commit(
+        db,
+        vec![db.stmt(
+            "UPDATE users SET password_check = ?2, vault = ?3 WHERE id = ?1",
+            &[V::I(me.id), V::S(&check), V::S(&vault)],
+        )?],
+    )
+    .await?;
+    Ok(())
+}
+
 pub async fn signup(env: &Env, db: &Db, incoming: &Incoming, signed: &Signed) -> Res<Me> {
     let new: Signup = incoming.json()?;
     let handle = validate::handle(&new.handle)?;
-    let name = validate::display_name(&new.display_name)?;
+    let name = match new.display_name.as_str() {
+        "" => new.handle.trim().trim_start_matches('@').to_owned(),
+        name => validate::display_name(name)?,
+    };
+    let lock = new.password.as_ref().map(|lock| stored_lock(env, &handle, lock)).transpose()?;
+    let (check, vault) = lock.as_ref().map_or((V::N, V::N), |(check, vault)| (V::S(check), V::S(vault)));
     let day = now() / 86_400;
     let ip = auth::fingerprint(env, "signup-ip", &format!("{day}\n{}", incoming.network))?;
     let count = "INSERT INTO signup_log (day, ip_hash, n) VALUES (?1, ?2, 1) \
@@ -32,16 +105,32 @@ pub async fn signup(env: &Env, db: &Db, incoming: &Incoming, signed: &Signed) ->
             db.stmt(count, &[V::I(day), V::S("*")])?,
             db.stmt(count, &[V::I(day), V::S(&ip)])?,
             db.stmt(
-                "INSERT INTO users (handle, display_name, public_key, created_at) SELECT ?1, ?2, ?3, ?4 \
+                "INSERT INTO users (handle, display_name, public_key, created_at, password_check, vault) \
+                 SELECT ?1, ?2, ?3, ?4, ?6, ?7 \
                  WHERE NOT EXISTS (SELECT 1 FROM retired_handles WHERE handle_hash = ?5) RETURNING id",
-                &[V::S(&handle), V::S(&name), V::S(&signed.public_key), V::I(now()), V::S(&handle_hash(env, &handle)?)],
+                &[
+                    V::S(&handle),
+                    V::S(&name),
+                    V::S(&signed.public_key),
+                    V::I(now()),
+                    V::S(&handle_hash(env, &handle)?),
+                    check,
+                    vault,
+                ],
             )?,
         ])
         .await?;
     if rows::<serde_json::Value>(&results[3])?.is_empty() {
-        return Err(ApiError::new(409, "handle_taken", "That handle is already taken."));
+        return Err(ApiError::new(409, "handle_taken", "That username is already taken."));
     }
-    Ok(Me { handle, display_name: name, bio: String::new(), is_admin: false, suspended: false })
+    Ok(Me {
+        handle,
+        display_name: name,
+        bio: String::new(),
+        is_admin: false,
+        suspended: false,
+        has_password: lock.is_some(),
+    })
 }
 
 pub async fn me(db: &Db, viewer: &Viewer) -> Res<Me> {
@@ -60,6 +149,7 @@ pub async fn me(db: &Db, viewer: &Viewer) -> Res<Me> {
         bio: row.bio,
         is_admin: viewer.is_admin,
         suspended: viewer.suspended,
+        has_password: viewer.has_password,
     })
 }
 
@@ -74,7 +164,14 @@ pub async fn edit(db: &Db, me: &Viewer, edit: EditProfile) -> Res<Me> {
         )?],
     )
     .await?;
-    Ok(Me { handle: me.handle.clone(), display_name: name, bio, is_admin: me.is_admin, suspended: false })
+    Ok(Me {
+        handle: me.handle.clone(),
+        display_name: name,
+        bio,
+        is_admin: me.is_admin,
+        suspended: false,
+        has_password: me.has_password,
+    })
 }
 
 #[derive(Deserialize)]
@@ -110,7 +207,7 @@ pub async fn profile(db: &Db, me: &Viewer, handle: &str) -> Res<(i64, Profile)> 
             &[V::I(me.id), V::S(&handle)],
         )
         .await?
-        .ok_or_else(|| ApiError::new(404, "not_found", "There's no account with that handle."))?;
+        .ok_or_else(|| ApiError::new(404, "not_found", "There's no account with that username."))?;
     let suspended = row.status == 1;
     let show = !suspended && row.blocks_viewer == 0;
     Ok((
@@ -254,7 +351,7 @@ pub async fn search(db: &Db, me: &Viewer, input: &str) -> Res<Page<UserSummary>>
 /// reserved as a one-way hash, so nobody can pose as the old owner.
 pub async fn delete(env: &Env, db: &Db, me: &Viewer, confirm: DeleteAccount) -> Res<()> {
     if confirm.confirm_handle.trim().trim_start_matches('@').to_ascii_lowercase() != me.handle {
-        return Err(ApiError::invalid("Type your own handle to confirm."));
+        return Err(ApiError::invalid("Type your own username to confirm."));
     }
     let id = || [V::I(me.id)];
     let removed = || [V::I(now()), V::I(me.id)];
@@ -275,7 +372,7 @@ pub async fn delete(env: &Env, db: &Db, me: &Viewer, confirm: DeleteAccount) -> 
             )?,
             db.stmt(
                 "UPDATE users SET status = 2, is_admin = 0, handle = '~' || id, display_name = 'Deleted account', \
-                 bio = '', public_key = 'deleted:' || id WHERE id = ?1",
+                 bio = '', public_key = 'deleted:' || id, password_check = NULL, vault = NULL WHERE id = ?1",
                 &id(),
             )?,
             db.stmt("DELETE FROM nonces WHERE user_id = ?1", &id())?,

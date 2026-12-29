@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://api.github.com; object-src 'none'; base-uri 'none'" />
     <title>Rivet: short posts and vertical clips</title>
-    <meta name="description" content="A small, open microblog with a vertical clips feed, for Windows, Linux and Android. No passwords, no email address, no ads." />
+    <meta name="description" content="A small, open microblog with a vertical clips feed, for Windows, Linux and Android. No email address, no ads." />
     <meta name="theme-color" content="#000000" />
     <link rel="icon" href="icon.png" />
     <link rel="stylesheet" href="site.css" />
@@ -20,7 +20,7 @@
       <section class="hero">
         <div>
           <h1>Short posts.<br />Tall clips.</h1>
-          <p class="lead">A small, open microblog with a full-screen clips feed. You sign in with a key that stays on your device, not with a password or an email address.</p>
+          <p class="lead">A small, open microblog with a full-screen clips feed. Pick a username and a password, and you're in. No email address, no ads.</p>
           <div class="downloads" id="downloads">
             <a class="button" data-asset="windows" href="https://github.com/{{REPO}}/releases/latest"><b>Windows</b><small>Installer</small></a>
             <a class="button" data-asset="appimage" href="https://github.com/{{REPO}}/releases/latest"><b>Linux</b><small>AppImage</small></a>
@@ -35,7 +35,7 @@
       </section>
 
       <section class="facts">
-        <div><h2>Your key is your account</h2><p>Rivet makes a secret key and keeps it in your device's protected storage. Save an encrypted backup: if you lose the key, nobody can recover the account, including us.</p></div>
+        <div><h2>Your password stays with you</h2><p>Rivet never sends your password to the server, only proof that you know it. That also means nobody can reset it, including us, so keep it somewhere safe. You can save a backup file in Settings, just in case.</p></div>
         <div><h2>Clips from anywhere</h2><p>Share a direct link to an MP4 or WebM video. It plays from the site that hosts it, so that site can see the IP address of everyone who watches.</p></div>
         <div><h2>Room for everyone</h2><p>Rivet runs on free services with daily limits. On a very busy day it may show saved posts until midnight UTC.</p></div>
       </section>
@@ -49,7 +49,7 @@
         </article>
         <article>
           <h3>Linux</h3>
-          <p>Make the AppImage executable, then open it. Rivet needs a system keychain such as GNOME Keyring or KWallet to protect your key. To play MP4 clips with the .deb or .rpm, you may need extra GStreamer packages:</p>
+          <p>Make the AppImage executable, then open it. Rivet needs a system keychain such as GNOME Keyring or KWallet to keep you logged in safely. To play MP4 clips with the .deb or .rpm, you may need extra GStreamer packages:</p>
           <pre><code>sudo apt install gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav</code></pre>
         </article>
         <article>

@@ -1,5 +1,5 @@
 import { asError, write } from "../api";
-import { backup, dialog, field, menu, report, type MenuItem } from "../dialogs";
+import { changePassword, dialog, field, menu, report, type MenuItem } from "../dialogs";
 import { busy, h, icon, toast } from "../dom";
 import { avatar, banner, number, rich } from "../format";
 import { empty, loader, pagedList } from "../list";
@@ -84,8 +84,8 @@ export function profile(handle: string, tabName?: string): View {
     if (p.viewer_blocks) return [top, empty("You blocked this account", "Unblock it to see its posts.")];
     const base = `#/u/${p.handle}`;
     return [
-      mine && localStorage.getItem("backed-up") !== p.handle
-        ? h("div", { class: "note" }, h("span", null, "Your key isn't backed up from this device yet. If you lose it, you lose the account."), h("button", { class: "link", onclick: () => backup(refresh) }, "Back up now")) : null,
+      mine && state.me!.has_password === false
+        ? h("div", { class: "note" }, h("span", null, "Set a password, so you can log in on other devices and don't lose your account."), h("button", { class: "link", onclick: () => changePassword(refresh) }, "Set a password")) : null,
       top, tabs("Profile", [["Posts", base, tab === "posts"], ["Replies", `${base}/replies`, tab === "replies"], ["Clips", `${base}/clips`, tab === "clips"]]),
       (tab === "clips" ? clipGrid : postList)((cursor) => ({ kind: "profile_posts", handle, tab, cursor }), () =>
         empty(`No ${tab} yet`, mine ? "What you share will show up here." : `@${p.handle} hasn't shared any ${tab}.`)),

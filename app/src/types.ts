@@ -1,6 +1,6 @@
 // Mirrors crates/types/src/api.rs.
 export interface User { handle: string; display_name: string }
-export interface Me extends User { bio: string; is_admin: boolean; suspended: boolean }
+export interface Me extends User { bio: string; is_admin: boolean; suspended: boolean; has_password?: boolean }
 export interface Profile extends User {
   bio: string; created_at: number; followers: number; following: number; posts: number; is_me: boolean;
   viewer_follows: boolean; follows_viewer: boolean; viewer_blocks: boolean; blocks_viewer: boolean; suspended: boolean;

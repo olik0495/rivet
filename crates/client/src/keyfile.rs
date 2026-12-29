@@ -33,9 +33,9 @@ struct Backup {
     ciphertext: String,
 }
 
-fn derive(passphrase: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, KeyfileError> {
-    let params = Params::new(MEMORY_KIB, PASSES, 1, Some(32)).map_err(|_| KeyfileError::Failed)?;
-    let mut key = Zeroizing::new([0u8; 32]);
+pub(crate) fn derive<const N: usize>(passphrase: &str, salt: &[u8]) -> Result<Zeroizing<[u8; N]>, KeyfileError> {
+    let params = Params::new(MEMORY_KIB, PASSES, 1, Some(N)).map_err(|_| KeyfileError::Failed)?;
+    let mut key = Zeroizing::new([0u8; N]);
     Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
         .hash_password_into(passphrase.as_bytes(), salt, key.as_mut_slice())
         .map_err(|_| KeyfileError::Failed)?;
@@ -43,7 +43,7 @@ fn derive(passphrase: &str, salt: &[u8]) -> Result<Zeroizing<[u8; 32]>, KeyfileE
 }
 
 fn cipher(passphrase: &str, salt: &[u8]) -> Result<XChaCha20Poly1305, KeyfileError> {
-    let key = derive(passphrase, salt)?;
+    let key = derive::<32>(passphrase, salt)?;
     XChaCha20Poly1305::new_from_slice(key.as_slice()).map_err(|_| KeyfileError::Failed)
 }
 

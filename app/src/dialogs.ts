@@ -1,4 +1,4 @@
-import { asError, checkClip, exportKey, write } from "./api";
+import { asError, checkClip, exportKey, setPassword, write } from "./api";
 import { busy, h, icon, svg, toast, type Child } from "./dom";
 import { avatar } from "./format";
 import { pagedList } from "./list";
@@ -75,6 +75,18 @@ export const length = (text: string) => [...text.trim()].length;
 
 export function field(label: string, input: HTMLElement, hint?: Child): HTMLElement {
   return h("label", { class: "field" }, h("span", null, label), input, hint ? h("small", null, hint) : null);
+}
+
+/** A password box with a button that shows what was typed. */
+export function passwordField(label: string, input: HTMLInputElement, hint?: Child): HTMLElement {
+  const show = h("button", { type: "button", class: "link", "aria-label": "Show password", onclick: () => {
+    const hidden = input.type === "password";
+    input.type = hidden ? "text" : "password";
+    show.textContent = hidden ? "Hide" : "Show";
+    show.setAttribute("aria-label", hidden ? "Hide password" : "Show password");
+    input.focus();
+  } }, "Show");
+  return field(label, h("div", { class: "secret" }, input, show), hint);
 }
 
 /** The composer, for posts, replies, quotes and clips. */
@@ -205,12 +217,40 @@ export function report(target: { post_id?: number; handle?: string }): void {
     h("div", { class: "row end" }, h("button", { class: "button", type: "submit" }, "Send report"))));
 }
 
+export const PASSWORD_HINT = "At least 8 characters. Nobody can reset it for you, so keep it somewhere safe.";
+
+export function changePassword(done?: () => void): void {
+  const first = state.me!.has_password === false;
+  const input = h("input", { type: "password", autocomplete: "new-password", autocapitalize: "none", spellcheck: "false", required: true });
+  const error = h("p", { class: "error", role: "alert" });
+  const save = h("button", { class: "button", type: "submit" }, "Save password");
+  const el = dialog(first ? "Set a password" : "Change password", h("form", {
+    onsubmit: async (e: Event) => {
+      e.preventDefault();
+      if (save.disabled) return;
+      save.disabled = true;
+      error.textContent = "";
+      try {
+        state.me!.has_password = (await setPassword(input.value)).data.has_password;
+        el.close();
+        toast("Password saved.");
+        done?.();
+      } catch (e) { error.textContent = asError(e).message; }
+      save.disabled = false;
+    },
+  }, h("p", null, first
+      ? `Log in on any device with your username, ${state.me!.handle}, and this password.`
+      : "Use the new password the next time you log in. Devices that are already logged in stay logged in."),
+    passwordField("New password", input, PASSWORD_HINT), error,
+    h("div", { class: "row end" }, save)));
+}
+
 export function backup(onclose?: () => void): void {
   const one = h("input", { type: "password", autocomplete: "new-password", minlength: 10, required: true });
   const two = h("input", { type: "password", autocomplete: "new-password", required: true });
   const error = h("p", { class: "error", role: "alert" });
   const save = h("button", { class: "button", type: "submit" }, "Save backup file");
-  const el = dialog("Back up your key", h("form", {
+  const el = dialog("Save a backup file", h("form", {
     onsubmit: async (e: Event) => {
       e.preventDefault();
       if ([...one.value].length < 10) { error.textContent = "Use at least 10 characters."; return; }
@@ -226,7 +266,7 @@ export function backup(onclose?: () => void): void {
       } catch (e) { error.textContent = asError(e).message; }
       save.disabled = false;
     },
-  }, h("p", null, "Your key is your account. This saves an encrypted copy you can use to log in on another device, or if this one breaks. Nobody can reset the passphrase for you."),
+  }, h("p", null, "This file lets you back in if you forget your password. It's locked with its own passphrase, which nobody can reset for you either."),
     field("Passphrase", one, "At least 10 characters. A few random words work well."), field("Repeat passphrase", two), error,
     h("div", { class: "row end" }, save)), { onclose });
 }

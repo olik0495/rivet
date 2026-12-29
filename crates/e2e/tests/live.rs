@@ -18,7 +18,8 @@ impl User {
         let api = ApiClient::new(&origin, false).unwrap();
         let handle = format!("{name}_{}", api.now() % 100_000_000);
         let key = Keypair::generate().unwrap();
-        let new = Signup { handle: handle.clone(), display_name: "Server check".into() };
+        let lock = rivet_client::derive(&handle, "a passing check").await.unwrap().lock(&key).unwrap();
+        let new = Signup { handle: handle.clone(), display_name: "Server check".into(), password: Some(lock) };
         let _: Me = api.call(&key, "POST", "/v1/signup", Some(&new)).await.unwrap();
         Self { api, key, handle }
     }
@@ -33,6 +34,9 @@ impl User {
 async fn use_it(a: &User, b: &User) -> Result<(), String> {
     let expect = |ok: bool, what: &str| if ok { Ok(()) } else { Err(what.to_owned()) };
     a.api.login(&a.key).await.map_err(|e| e.code)?;
+    let found = a.api.key_from_password(&a.handle, "a passing check").await.map_err(|e| e.code)?;
+    expect(found.public_key() == a.key.public_key(), "the password opened another account")?;
+    expect(a.api.key_from_password(&a.handle, "a wrong guess").await.is_err(), "a wrong password worked")?;
 
     // A copied request works once, a changed or unsigned one never.
     let body = json!({ "body": "Checking the server" }).to_string().into_bytes();

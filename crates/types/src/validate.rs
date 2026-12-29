@@ -30,16 +30,16 @@ const RESERVED: &[&str] = &[
 pub fn handle(input: &str) -> Result<String, &'static str> {
     let handle = input.trim().trim_start_matches('@').to_ascii_lowercase();
     if !(MIN_HANDLE..=MAX_HANDLE).contains(&handle.len()) {
-        return Err("Handles must be 3 to 20 characters long.");
+        return Err("Usernames must be 3 to 20 characters long.");
     }
     if !handle.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') {
-        return Err("Handles can only use letters, numbers and underscores.");
+        return Err("Usernames can only use letters, numbers and underscores.");
     }
     if !handle.as_bytes()[0].is_ascii_lowercase() {
-        return Err("Handles must start with a letter.");
+        return Err("Usernames must start with a letter.");
     }
     if RESERVED.contains(&handle.as_str()) {
-        return Err("That handle is reserved. Please pick another.");
+        return Err("That username is reserved. Please pick another.");
     }
     Ok(handle)
 }

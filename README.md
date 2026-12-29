@@ -1,6 +1,6 @@
 # Rivet
 
-A small microblog with a feed of vertical clips, for Windows, Linux and Android. Accounts are Ed25519 keys instead of passwords. The app is Tauri 2 (Rust and TypeScript), the server is a Rust Cloudflare Worker with a D1 database, and everything runs on free plans that need no credit card.
+A small microblog with a feed of vertical clips, for Windows, Linux and Android. You log in with a username and password. Behind the scenes each account is an Ed25519 key, which the server only stores locked with that password. The app is Tauri 2 (Rust and TypeScript), the server is a Rust Cloudflare Worker with a D1 database, and everything runs on free plans that need no credit card.
 
 ## Run it locally
 
@@ -102,7 +102,9 @@ Rivet also needs a system keyring, such as GNOME Keyring or KWallet. It won't st
 
 ## Known limits
 
-- **A lost key can't be recovered.** Only the encrypted backup brings an account back.
+- **A forgotten password can't be reset by anyone.** A device that is still logged in can set a new one, and an optional backup file from Settings also opens the account.
+- **Changing the password doesn't log out other devices.** They hold the account's key, which stays the same. Someone who already got in keeps access.
+- Password login is limited to 100 attempts a day per address and 200 per username (table `limits`). Someone can use up a username's attempts on purpose; that only delays new logins until midnight UTC, not devices that are logged in.
 - **Free plan limits:** 100,000 requests, 5 million database rows read and 100,000 rows written per day. When one runs out, the app shows saved posts and a message until midnight UTC.
 - Most requests take 1 to 7 ms of processing time. The first ones after a quiet period took 11 to 35 ms, above the 10 ms the free plan promises. Cloudflare allowed them when measured in December 2026.
 - **Clips are links** to MP4 or WebM files on other sites. Those sites see viewers' IP addresses, and a clip stops working if its file goes away.

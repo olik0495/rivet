@@ -1,7 +1,7 @@
-use crate::Keypair;
+use crate::{Keypair, password::Derived};
 use reqwest::{Method, Url, header::DATE};
 use rivet_types::{
-    api::{Challenge, ChallengeRequest, ErrorBody, Login, Me},
+    api::{Challenge, ChallengeRequest, ErrorBody, Login, Me, PasswordLogin, Vault},
     signing::{self, HEADER_KEY, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP, NONCE_BYTES},
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -30,6 +30,14 @@ impl ClientError {
             "offline" | "timeout" | "daily_limit" | "internal" | "bad_response" | "rate_limited"
         )
     }
+}
+
+/// Runs the slow password hashing away from the async threads.
+pub async fn derive(username: &str, password: &str) -> Result<Derived, ClientError> {
+    let (username, password) = (username.to_owned(), zeroize::Zeroizing::new(password.to_owned()));
+    tokio::task::spawn_blocking(move || Derived::new(&username, &password))
+        .await
+        .map_err(|_| ClientError::new("password", "This device couldn't process the password."))?
 }
 
 pub struct Reply {
@@ -198,6 +206,17 @@ impl ApiClient {
         let signature = key.sign(&signing::login_message(&self.host, &challenge));
         let answer = encode(serde_json::to_vec(&Login { public_key, challenge, signature }))?;
         self.send_raw(None, "POST", "/v1/auth/login", answer).await?.parse()
+    }
+
+    /// Fetches the account's key with a username and password.
+    pub async fn key_from_password(&self, username: &str, password: &str) -> Result<Keypair, ClientError> {
+        let wrong = || ClientError::new("wrong_password", "Wrong username or password.");
+        let name = rivet_types::validate::handle(username).map_err(|_| wrong())?;
+        let derived = derive(&name, password).await?;
+        let ask = serde_json::to_vec(&PasswordLogin { username: name, check: derived.check.clone() })
+            .map_err(|_| ClientError::new("config", "Invalid request."))?;
+        let Vault { vault } = self.send_raw(None, "POST", "/v1/auth/password", ask).await?.parse()?;
+        derived.unlock(&vault)
     }
 }
 

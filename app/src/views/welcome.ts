@@ -1,24 +1,24 @@
-import { asError, demoLogin, importKey, pickBackup, signup } from "../api";
-import { backup, field } from "../dialogs";
+import { asError, demoLogin, importKey, login, pickBackup, signup } from "../api";
+import { field, PASSWORD_HINT, passwordField } from "../dialogs";
 import { busy, h, wordmark } from "../dom";
 import { state } from "../state";
 import type { Loaded, Me } from "../types";
 
-/** The first screen: make an account, or bring one from another device. */
+/** The first screen: make an account, or log in. */
 export function welcome(entered: (me: Me) => void, notice?: string): HTMLElement {
   const body = h("div");
   const tabs = h("div", { class: "tabs", role: "tablist" });
   const show = (which: "new" | "existing") => {
     tabs.replaceChildren(
       ...(["new", "existing"] as const).map((t) =>
-        h("button", { role: "tab", "aria-selected": String(t === which), onclick: () => show(t) }, t === "new" ? "Create account" : "I have an account")));
-    body.replaceChildren(which === "new" ? create(entered) : existing(entered));
+        h("button", { role: "tab", "aria-selected": String(t === which), onclick: () => show(t) }, t === "new" ? "Sign up" : "Log in")));
+    body.replaceChildren(which === "new" ? create(entered) : existing(entered, () => body.replaceChildren(fromFile(entered))));
   };
   show("new");
   return h("main", { class: "welcome" },
     h("section", { class: "pitch" },
       wordmark(), h("h1", null, "Short posts. Tall clips."),
-      h("p", null, "No passwords, no email address, no ads.")),
+      h("p", null, "No email address, no ads.")),
     h("section", { class: "plate" },
       notice ? h("p", { class: "note", role: "alert" }, notice) : null, tabs, body,
       state.info.debug
@@ -47,30 +47,37 @@ function submit(form: () => Promise<Loaded<Me> | null>, error: HTMLElement, butt
   };
 }
 
+const username = () => h("input", { required: true, maxlength: 21, autocomplete: "username", autocapitalize: "none", spellcheck: "false" });
+const password = (autocomplete: string) => h("input", { type: "password", required: true, autocomplete, autocapitalize: "none", spellcheck: "false" });
+
 function create(entered: (me: Me) => void): HTMLElement {
-  const handle = h("input", { required: true, minlength: 3, maxlength: 21, autocomplete: "off", autocapitalize: "none", spellcheck: "false", placeholder: "ada_lovelace" });
-  const name = h("input", { required: true, maxlength: 40, autocomplete: "off", placeholder: "Ada Lovelace" });
-  const agree = h("input", { type: "checkbox", required: true });
+  const name = username();
+  const secret = password("new-password");
   const error = h("p", { class: "error", role: "alert" });
   const button = h("button", { class: "button", type: "submit" }, "Create account");
-  return h("form", {
-    onsubmit: submit(() => signup(handle.value, name.value), error, button, (me) => { entered(me); backup(); }),
-  },
-    field("Handle", handle, "3 to 20 letters, numbers or underscores. It can't be changed later."),
-    field("Name", name),
-    h("div", { class: "warning" }, h("strong", null, "Your key is your account"),
-      h("p", null, "Instead of a password, Rivet makes a secret key and keeps it in this device's protected storage. If you lose the key and have no backup, the account is gone. Nobody can recover it, including us."),
-      h("label", { class: "check" }, agree, "I understand, and I'll save a backup")),
+  return h("form", { onsubmit: submit(() => signup(name.value, secret.value), error, button, entered) },
+    field("Username", name, "3 to 20 letters, numbers or underscores. It can't be changed later."),
+    passwordField("Password", secret, PASSWORD_HINT),
     error, button);
 }
 
-function existing(entered: (me: Me) => void): HTMLElement {
+function existing(entered: (me: Me) => void, useFile: () => void): HTMLElement {
+  const name = username();
+  const secret = password("current-password");
+  const error = h("p", { class: "error", role: "alert" });
+  const button = h("button", { class: "button", type: "submit" }, "Log in");
+  return h("form", { onsubmit: submit(() => login(name.value, secret.value), error, button, entered) },
+    field("Username", name), passwordField("Password", secret), error, button,
+    h("button", { class: "link", type: "button", onclick: useFile }, "Use a backup file instead"));
+}
+
+function fromFile(entered: (me: Me) => void): HTMLElement {
   const text = h("textarea", { rows: 4, required: true, spellcheck: "false", placeholder: "Paste the contents of your backup file, or choose the file" });
   const passphrase = h("input", { type: "password", required: true, autocomplete: "off" });
   const error = h("p", { class: "error", role: "alert" });
   const button = h("button", { class: "button", type: "submit" }, "Log in");
   return h("form", { onsubmit: submit(() => importKey(text.value, passphrase.value), error, button, entered) },
-    h("p", null, "Use the backup file you saved on your other device. The same account can be used on several devices."),
+    h("p", null, "Choose the backup file you saved, and enter the passphrase you gave it."),
     h("button", { class: "button quiet", type: "button", onclick: busy(async () => {
       try { const file = await pickBackup(); if (file) { text.value = file; passphrase.focus(); } } catch (e) { error.textContent = asError(e).message; }
     }) }, "Choose backup file"),
