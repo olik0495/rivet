@@ -2,6 +2,7 @@
 import { asError, setPicture } from "./api";
 import { dialog } from "./dialogs";
 import { busy, h, toast } from "./dom";
+import { choose, openPhoto } from "./files";
 import { redraw } from "./format";
 import { remember } from "./pictures";
 import { forgetScreens } from "./router";
@@ -24,49 +25,26 @@ export const choosePicture = (done?: () => void): void => choosePhoto((photo) =>
 
 /** Lets the user pick a photo, and hands it over ready to draw. */
 export function choosePhoto(then: (photo: HTMLCanvasElement) => void): void {
-  document.querySelector(".picture-file")?.remove();
-  const input = h("input", { type: "file", accept: "image/*", class: "picture-file", hidden: true, "aria-label": "Choose a picture", onchange: async () => {
-    const file = input.files?.[0];
-    input.remove();
-    if (!file) return;
-    let photo: HTMLCanvasElement;
-    try { photo = await open(file); }
-    catch { toast("That file can't be opened as a picture. Try a JPG or PNG."); return; }
-    then(photo);
-  } });
-  document.body.append(input);
-  input.click();
+  choose("image/*", false, ([file]) => openPhoto(file!).then(then, () => toast("That file can't be opened as a picture. Try a JPG or PNG.")));
 }
 
-/** Reads the photo and makes it a workable size, so dragging stays smooth. */
-async function open(file: File): Promise<HTMLCanvasElement> {
-  const photo = await createImageBitmap(file);
-  const shrink = Math.min(1, 2048 / Math.max(photo.width, photo.height));
-  const canvas = h("canvas", { width: Math.max(1, Math.round(photo.width * shrink)), height: Math.max(1, Math.round(photo.height * shrink)) });
-  const pen = canvas.getContext("2d")!;
-  pen.imageSmoothingQuality = "high";
-  pen.drawImage(photo, 0, 0, canvas.width, canvas.height);
-  photo.close();
-  return canvas;
-}
-
-/** A square part of a photo that can be moved and zoomed. See-through parts get
+/** A part of a photo that can be moved and zoomed, `ratio` times as wide as high. See-through parts get
  * the background, if there is one. Says "rivet:moved" when it changed. */
-export function cropper(photo: HTMLCanvasElement, background: string | null): { view: HTMLCanvasElement; zoom: HTMLElement; paint(canvas: HTMLCanvasElement): void } {
-  const small = Math.min(photo.width, photo.height);
+export function cropper(photo: HTMLCanvasElement, background: string | null, ratio = 1): { view: HTMLCanvasElement; zoom: HTMLElement; paint(canvas: HTMLCanvasElement): void } {
+  const small = Math.min(photo.width, photo.height * ratio); // how wide the part is without zooming
   let zoom = 1, x = photo.width / 2, y = photo.height / 2;
-  const view = h("canvas", { width: VIEW, height: VIEW, class: "crop", tabindex: 0, role: "img", "aria-label": "Your picture. Drag it, or use the arrow keys, to move it." });
+  const view = h("canvas", { width: VIEW, height: Math.round(VIEW / ratio), class: ratio === 1 ? "crop" : "crop wide", tabindex: 0, role: "img", "aria-label": "Your picture. Drag it, or use the arrow keys, to move it." });
   const slider = h("input", { type: "range", min: 1, max: 4, step: .01, value: 1, "aria-label": "Zoom", oninput: () => { zoom = Number(slider.value); draw(); } });
 
   const paint = (canvas: HTMLCanvasElement) => {
     const pen = canvas.getContext("2d")!;
-    const half = small / zoom / 2;
+    const half = small / zoom / 2, high = half / ratio;
     x = Math.max(half, Math.min(photo.width - half, x));
-    y = Math.max(half, Math.min(photo.height - half, y));
+    y = Math.max(high, Math.min(photo.height - high, y));
     pen.clearRect(0, 0, canvas.width, canvas.height);
     if (background) { pen.fillStyle = background; pen.fillRect(0, 0, canvas.width, canvas.height); }
     pen.imageSmoothingQuality = "high";
-    pen.drawImage(photo, x - half, y - half, half * 2, half * 2, 0, 0, canvas.width, canvas.height);
+    pen.drawImage(photo, x - half, y - high, half * 2, high * 2, 0, 0, canvas.width, canvas.height);
   };
   const draw = () => { paint(view); view.dispatchEvent(new Event("rivet:moved")); };
   const setZoom = (to: number) => { zoom = Math.max(1, Math.min(4, to)); slider.value = String(zoom); draw(); };

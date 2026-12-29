@@ -4,10 +4,13 @@ export interface Me extends User { bio: string; is_admin: boolean; suspended: bo
 export interface Profile extends User {
   bio: string; created_at: number; followers: number; following: number; posts: number; is_me: boolean;
   viewer_follows: boolean; follows_viewer: boolean; viewer_blocks: boolean; blocks_viewer: boolean; suspended: boolean;
-  /** They don't let you see whom they follow. */ following_hidden?: boolean;
+  /** They don't let you see whom they follow. */ following_hidden?: boolean; banner?: Banner | null;
 }
 export interface Media { url: string; poster: string | null; credit: string | null }
-export interface EmbeddedPost { id: number; author: User; body: string; media: Media | null; created_at: number }
+export interface Photo { url: string; width: number; height: number }
+/** A picture, or the number of one of our own designs. */
+export type Banner = { url: string } | { look: number };
+export interface EmbeddedPost { id: number; author: User; body: string; media: Media | null; photos?: Photo[]; created_at: number }
 export interface Post extends EmbeddedPost {
   reply_to: number | null; likes: number; replies: number; reposts: number; quotes: number;
   liked: boolean; reposted: boolean; quoted: { post: EmbeddedPost | null } | null;
@@ -17,7 +20,7 @@ export interface Page<T> { items: T[]; next: number | null }
 export interface Toggled { active: boolean; count: number }
 export interface Report {
   id: number; reason: string; detail: string; created_at: number; reporter: string; subject: string;
-  subject_suspended: boolean; post_id: number | null; post_body: string | null; post_media: string | null;
+  subject_suspended: boolean; post_id: number | null; post_body: string | null; post_media: string | null; post_photos?: Photo[];
 }
 /** `text` is null when it can't be read. Messages on their way have ids below zero. */
 export interface ChatMessage { id: number; mine: boolean; text: string | null; /** The reference of a sticker. */ sticker?: string | null; created_at: number }
@@ -59,7 +62,8 @@ export type Write =
   | { kind: "seen_chat"; handle: string; last: number }
   | { kind: "unsend"; id: number }
   | { kind: "show_online" | "show_following"; on: boolean }
-  | { kind: "remove_picture" }
-  | { kind: "remove_picture_of"; handle: string }
+  | { kind: "remove_picture" | "remove_banner" }
+  | { kind: "banner_look"; look: number }
+  | { kind: "remove_picture_of" | "remove_banner_of"; handle: string }
   | { kind: "report"; report: { post_id?: number; handle?: string; reason: string; detail: string } }
   | { kind: "resolve_report"; id: number; action: "dismiss" | "remove_post" | "suspend_user" };

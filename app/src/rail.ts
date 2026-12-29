@@ -25,7 +25,7 @@ export function rail(): { node: HTMLElement; refresh(): void } {
       const posts = data.items.flatMap((i) => (i.post ? [i.post] : [])).slice(0, 5);
       list.replaceChildren(...(posts.length ? posts.map((p) =>
         h("a", { class: "hit", href: `#/p/${p.id}` }, avatar(p.author), h("strong", null, p.author.display_name),
-          h("p", null, p.body || "Clip"), h("small", null, ...count("like", p.likes), ...count("repost", p.reposts + p.quotes))))
+          h("p", null, p.body || (p.photos?.length ? "Photo" : "Clip")), h("small", null, ...count("like", p.likes), ...count("repost", p.reposts + p.quotes))))
         : [h("p", { class: "hint" }, "Nothing yet. Posts people like will show up here.")]));
     }, () => { loaded = 0; list.replaceChildren(h("p", { class: "hint" }, "Popular posts can't be loaded right now.")); });
   };

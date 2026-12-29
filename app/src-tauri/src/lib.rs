@@ -9,6 +9,7 @@ mod pictures;
 mod requests;
 mod stickers;
 mod updates;
+mod uploads;
 mod vault;
 
 use cache::Cache;
@@ -38,6 +39,7 @@ pub struct State {
     vault: Vault,
     line: live::Line,
     peers: chats::Peers,
+    files: uploads::Files,
 }
 
 impl State {
@@ -260,6 +262,7 @@ async fn logout(app: AppHandle) -> Res<()> {
     in_vault(&app, Vault::delete).await?;
     state.line.stop().await;
     state.peers.clear();
+    state.files.clear();
     *state.key.write().await = None;
     state.cache.clear();
     Ok(())
@@ -403,6 +406,7 @@ pub fn run() {
                 vault: Vault::new(&profile),
                 line: live::Line::default(),
                 peers: chats::Peers::default(),
+                files: uploads::Files::default(),
             });
             Ok(())
         });
@@ -434,6 +438,10 @@ pub fn run() {
         stickers::make_sticker,
         stickers::save_sticker,
         stickers::remove_sticker,
+        uploads::file_add,
+        uploads::file_drop,
+        uploads::share,
+        uploads::upload_banner,
         check_clip,
         check_update,
         install_update,
@@ -466,6 +474,10 @@ pub fn run() {
         stickers::make_sticker,
         stickers::save_sticker,
         stickers::remove_sticker,
+        uploads::file_add,
+        uploads::file_drop,
+        uploads::share,
+        uploads::upload_banner,
         check_clip,
         check_update,
         install_update,

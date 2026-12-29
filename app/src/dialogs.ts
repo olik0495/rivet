@@ -1,12 +1,13 @@
-import { asError, checkClip, exportKey, setPassword, write } from "./api";
+import { asError, checkClip, exportKey, fileDrop, setPassword, share, write } from "./api";
 import { busy, h, icon, svg, toast, type Child } from "./dom";
+import { choose, hand, preparePhoto, prepareVideo, type Picture, type Video } from "./files";
 import { avatar } from "./format";
 import { pagedList } from "./list";
 import { embed, patch, postCard } from "./post";
 import { calm, state } from "./state";
 import type { EmbeddedPost, FeedItem, NewPost, Post } from "./types";
 
-export function dialog(title: string, body: Child, options: { kind?: "wide" | "comments"; onclose?: () => void } = {}): HTMLDialogElement {
+export function dialog(title: string, body: Child, options: { kind?: "wide" | "comments" | "viewer"; onclose?: () => void } = {}): HTMLDialogElement {
   const close = h("button", { class: "round", "aria-label": "Close", type: "button" }, icon("close"));
   const el = h("dialog", { "aria-label": title, class: options.kind ?? null },
     h("header", null, close, h("h2", null, title), h("span")), h("div", { class: "dialog-body" }, body));
@@ -95,7 +96,11 @@ export function passwordField(label: string, input: HTMLInputElement, hint?: Chi
 /** The composer, for posts, replies, quotes and clips. */
 export function compose(options: { reply?: EmbeddedPost; quote?: EmbeddedPost; clip?: boolean } = {}): void {
   const { reply, quote } = options;
-  let clip = options.clip ?? false;
+  let clip = false; // a link to a video somewhere else
+  let photos: Picture[] = [];
+  let video: Video | null = null;
+  let working: AbortController | null = null; // while a video is being converted
+  let sending: number[] | null = null;
   const text = h("textarea", {
     rows: 5, "aria-label": "Post text", autofocus: true,
     placeholder: reply ? `Reply to @${reply.author.handle}` : quote ? "Add your thoughts" : "What's on your mind?",
@@ -110,9 +115,59 @@ export function compose(options: { reply?: EmbeddedPost; quote?: EmbeddedPost; c
   const clipFields = h("div", { class: "clip-fields" },
     field("Video link", url, "A direct link to an MP4 or WebM file. Pages from TikTok or YouTube won't work."),
     field("Cover image link (optional)", poster), field("Credit (optional)", credit),
-    h("p", { class: "hint" }, "Rivet doesn't store videos. Whoever hosts the file can see the IP address of people who watch it. Only share videos you're allowed to."));
+    h("p", { class: "hint" }, "Whoever hosts the file can see the IP address of people who watch it. Only share videos you're allowed to."),
+    h("div", { class: "row end" }, h("button", { class: "link", type: "button", onclick: () => { clip = false; url.value = ""; update(); } }, "Remove link")));
   const send = h("button", { class: "button", type: "submit" }, reply ? "Reply" : "Post");
-  const toggle = h("button", { class: "button quiet", type: "button", onclick: () => { clip = !clip; update(); if (clip) url.focus(); } });
+  const added = h("div", { class: "added", hidden: true });
+  const bar = h("progress", { max: 1, value: 0 });
+  const doing = h("div", { class: "doing", role: "status", hidden: true }, h("span"), bar);
+  const work = (text: string, part = 0) => { doing.hidden = !text; doing.firstElementChild!.textContent = text; bar.value = part; };
+  const tool = (name: "photo" | "clips" | "link", label: string, run: () => void) =>
+    h("button", { class: "round", type: "button", "aria-label": label, title: label, onclick: run }, icon(name));
+  const tools = [
+    tool("photo", "Add photos", () => choose("image/*", true, (files) => void addPhotos(files))),
+    ...(reply || quote ? [] : [tool("clips", "Add a video", () => choose("video/*", false, ([file]) => void addVideo(file!))),
+      tool("link", "Add a link to a video", () => { clip = true; update(); url.focus(); })])];
+
+  // Pictures of what's added, each with a button to take it away.
+  const previews: string[] = [];
+  const show = () => {
+    previews.splice(0).forEach((u) => URL.revokeObjectURL(u));
+    const look = (blob: Blob) => { const u = URL.createObjectURL(blob); previews.push(u); return u; };
+    const away = (label: string, run: () => void) => h("button", { class: "round", type: "button", "aria-label": label, onclick: () => { run(); show(); update(); } }, icon("close"));
+    added.replaceChildren(...photos.map((p, i) => h("div", null, h("img", { src: look(p.blob), alt: `Photo ${i + 1}` }), away(`Remove photo ${i + 1}`, () => { photos = photos.filter((x) => x !== p); }))),
+      ...(video ? [h("div", { class: "film" }, h("video", { src: look(video.blob), poster: video.cover ? look(video.cover.blob) : null, controls: true, muted: true, loop: true, playsInline: true }), away("Remove the video", () => { video = null; }))] : []));
+    added.hidden = !added.childElementCount;
+    added.dataset.count = String(photos.length);
+  };
+
+  async function addPhotos(files: File[]): Promise<void> {
+    error.textContent = "";
+    const room = 4 - photos.length;
+    if (files.length > room) error.textContent = "You can add up to 4 photos.";
+    work("Getting your photos ready…");
+    for (const file of files.slice(0, room)) {
+      try { photos.push(await preparePhoto(file)); } catch (e) { error.textContent = asError(e).message; }
+    }
+    work("");
+    show();
+    update();
+  }
+
+  async function addVideo(file: File): Promise<void> {
+    error.textContent = "";
+    const mine = working = new AbortController();
+    work("Getting your video ready…");
+    update();
+    try {
+      const ready = await prepareVideo(file, (part) => work("Getting your video ready…", part), mine.signal);
+      if (!mine.signal.aborted) video = ready;
+    } catch (e) { if (!mine.signal.aborted) error.textContent = asError(e).message; }
+    if (working === mine) working = null;
+    work("");
+    show();
+    update();
+  }
 
   const update = () => {
     const n = length(text.value);
@@ -121,9 +176,10 @@ export function compose(options: { reply?: EmbeddedPost; quote?: EmbeddedPost; c
     meter.classList.toggle("over", n > MAX);
     dial.setAttribute("stroke-dasharray", `${Math.min(100, (n / MAX) * 100)} 100`);
     dial.setAttribute("visibility", n ? "visible" : "hidden");
-    send.disabled = n > MAX || (n === 0 && !(clip && url.value.trim()));
+    send.disabled = !!working || !!sending || n > MAX || (n === 0 && !photos.length && !video && !(clip && url.value.trim()));
     clipFields.hidden = !clip;
-    toggle.replaceChildren(icon("clips"), clip ? "Remove video" : "Add video link");
+    // Photos, a video and a link don't go together.
+    tools.forEach((t, i) => { t.disabled = !!working || !!sending || clip || !!video || (i ? photos.length > 0 : photos.length >= 4); });
   };
   const form = h("form", {
     onsubmit: async (e: Event) => {
@@ -141,7 +197,17 @@ export function compose(options: { reply?: EmbeddedPost; quote?: EmbeddedPost; c
           if (poster.value.trim()) post.poster_url = poster.value;
           if (credit.value.trim()) post.credit = credit.value;
         }
-        const item = await write<FeedItem>({ kind: "post", post });
+        let item: FeedItem;
+        if (photos.length || video) {
+          sending = [];
+          update();
+          work("Uploading…");
+          const take = async (blob: Blob) => { const id = await hand(blob); sending!.push(id); return id; };
+          const pictures = [];
+          for (const { blob, width, height } of photos) pictures.push({ id: await take(blob), width, height });
+          const film = video && { id: await take(video.blob), cover: video.cover ? await take(video.cover.blob) : null };
+          item = await share(post, pictures, film, (part) => work(part < 1 ? "Uploading…" : "Almost there…", part));
+        } else item = await write<FeedItem>({ kind: "post", post });
         sent = true;
         el.close();
         document.dispatchEvent(new CustomEvent("rivet:posted", { detail: item }));
@@ -149,25 +215,39 @@ export function compose(options: { reply?: EmbeddedPost; quote?: EmbeddedPost; c
       } catch (e) {
         error.textContent = asError(e).message;
       } finally {
+        if (sending?.length) void fileDrop(sending);
+        sending = null;
+        work("");
         send.textContent = reply ? "Reply" : "Post";
         update();
       }
     },
-  }, h("div", { class: "write" }, avatar(state.me!), text), reply || quote ? null : clipFields, error,
-    h("div", { class: "row toolbar" }, reply || quote ? null : toggle, h("span", { class: "grow" }), count, meter, send));
+  }, h("div", { class: "write" }, avatar(state.me!), text), added, reply || quote ? null : clipFields, doing, error,
+    h("div", { class: "row toolbar" }, tools, h("span", { class: "grow" }), count, meter, send));
   form.addEventListener("input", update);
+  text.addEventListener("paste", (e) => {
+    const files = [...(e.clipboardData?.files ?? [])].filter((f) => f.type.startsWith("image/"));
+    if (!files.length || tools[0]!.disabled) return;
+    e.preventDefault();
+    void addPhotos(files);
+  });
   form.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) form.requestSubmit(); });
   update();
 
   let sent = false;
-  const el = dialog(reply ? "Reply" : quote ? "Quote" : "New post", [reply || quote ? embed(reply ?? quote!) : null, form], { kind: "wide" });
+  const el = dialog(reply ? "Reply" : quote ? "Quote" : "New post", [reply || quote ? embed(reply ?? quote!) : null, form], { kind: "wide", onclose: () => {
+    working?.abort();
+    if (sending?.length) void fileDrop(sending); // stops an upload that's still going
+    previews.forEach((u) => URL.revokeObjectURL(u));
+  } });
   // Don't lose a draft to a stray Escape or click.
   el.addEventListener("cancel", (e) => {
-    if (sent || !(text.value.trim() || url.value.trim())) return;
+    if (sent || !(text.value.trim() || url.value.trim() || photos.length || video || working)) return;
     e.preventDefault();
     confirm("Discard this draft?", "What you've written won't be saved.", "Discard", async () => { sent = true; el.close(); });
   });
   text.focus();
+  if (options.clip) tools[1]!.click();
 }
 
 /** The replies to a clip, next to it or over it, while it keeps playing. */

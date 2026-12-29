@@ -81,7 +81,7 @@ pub fn http_builder() -> reqwest::ClientBuilder {
 }
 
 pub struct ApiClient {
-    http: reqwest::Client,
+    pub(crate) http: reqwest::Client,
     /// For live connections, which stay open and need HTTP/1.1.
     pub(crate) live: reqwest::Client,
     pub(crate) origin: Url,

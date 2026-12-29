@@ -71,7 +71,7 @@ export function clips(start?: number): View {
       foot.replaceChildren();
       const note = staleNote(loaded, () => { more = true; cursor = start ?? null; void load(); });
       if (note) foot.append(note);
-      if (!list.length) foot.append(empty("No clips yet", "Share a direct link to a vertical MP4 or WebM video to start.",
+      if (!list.length) foot.append(empty("No clips yet", "Share the first video.",
         h("button", { class: "button", onclick: () => compose({ clip: true }) }, "Add a clip")));
     } catch (e) {
       foot.replaceChildren(failure(asError(e) as AppError, () => void load()));

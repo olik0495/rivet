@@ -2,7 +2,8 @@ import { asError, write } from "../api";
 import { changePassword, confirm, dialog, field, menu, report, type MenuItem } from "../dialogs";
 import { busy, h, icon, toast } from "../dom";
 import { choosePicture, updateMe } from "../face";
-import { avatar, banner, number, rich } from "../format";
+import { banner, changeBanner } from "../banner";
+import { avatar, number, rich } from "../format";
 import { empty, loader, pagedList } from "../list";
 import { forget } from "../live";
 import { block } from "../post";
@@ -76,6 +77,9 @@ function head(p: Profile): HTMLElement {
     if (state.me?.is_admin && p.picture) items.push({ label: "Remove picture", danger: true, run: () => confirm("Remove this picture?", "It will be removed for everyone and logged.", "Remove", async () => {
       await write({ kind: "remove_picture_of", handle: p.handle }); refresh();
     }) });
+    if (state.me?.is_admin && p.banner && "url" in p.banner) items.push({ label: "Remove banner", danger: true, run: () => confirm("Remove this banner?", "It will be removed for everyone and logged.", "Remove", async () => {
+      await write({ kind: "remove_banner_of", handle: p.handle }); refresh();
+    }) });
     if (state.me?.is_admin) items.push({ label: p.suspended ? "Lift suspension" : "Suspend account", danger: !p.suspended, run: async () => {
       try { await write({ kind: "suspend", handle: p.handle, on: !p.suspended }); refresh(); } catch (e) { toast(asError(e).message); }
     } });
@@ -84,7 +88,8 @@ function head(p: Profile): HTMLElement {
   const actions = p.is_me
     ? [h("button", { class: "button quiet", onclick: editProfile }, "Edit profile"), h("a", { class: "round", href: "#/settings", "aria-label": "Settings" }, icon("settings"))]
     : [p.viewer_blocks ? unblock(p.handle) : p.blocks_viewer || p.suspended ? null : followButton(p, followers), more];
-  return h("section", { class: "profile" }, banner(p), h("div", { class: "row" },
+  return h("section", { class: "profile" }, h("div", { class: "banner-box" }, banner(p),
+    p.is_me ? h("button", { class: "round", "aria-label": "Change banner", title: "Change banner", onclick: () => changeBanner(p) }, icon("camera")) : null), h("div", { class: "row" },
     h("div", { class: "face-big" }, avatar(p), p.is_me ? h("button", { class: "round", "aria-label": "Change picture", title: "Change picture", onclick: () => choosePicture() }, icon("camera")) : null),
     h("span", { class: "grow" }), actions),
     h("h2", null, p.display_name), h("p", { class: "handle" }, `@${p.handle}`, h("span", { class: "tag on" }, "Online"), p.follows_viewer ? h("span", { class: "tag" }, "Follows you") : null),

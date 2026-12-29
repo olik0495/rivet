@@ -5,13 +5,17 @@ use crate::{
     feeds::blocked,
     hub::Live,
     posts::{self, Count},
+    storage::{Storage, reference},
+    uploads,
 };
 use rivet_types::{
     api::{
-        DeleteAccount, EditProfile, Me, PAGE_SIZE, Page, PasswordLock, PasswordLogin, Picture, PictureId, Profile,
-        Signup, Toggled, UserSummary, Vault,
+        BANNER_LOOKS, Banner, DeleteAccount, EditProfile, Me, NewBanner, PAGE_SIZE, Page, PasswordLock, PasswordLogin,
+        Picture, PictureId, Profile, Signup, Toggled, UserSummary, Vault,
     },
-    picture, signing, validate,
+    picture, signing,
+    upload::FileKind,
+    validate,
 };
 use serde::Deserialize;
 use worker::{D1PreparedStatement, Env};
@@ -167,6 +171,38 @@ pub async fn remove_picture(db: &Db, me: &Viewer) -> Res<()> {
     Ok(())
 }
 
+const LOOK: &str = "look:";
+
+pub async fn set_banner(db: &Db, me: &Viewer, new: NewBanner) -> Res<()> {
+    let (banner, mut changes) = match new {
+        NewBanner::Look(n) if n < BANNER_LOOKS => (format!("{LOOK}{n}"), vec![]),
+        NewBanner::Look(_) => return Err(ApiError::invalid("That banner doesn't exist.")),
+        NewBanner::Upload(id) => {
+            let claim = uploads::claim(db, me, &[(FileKind::Banner, &id)]).await?;
+            (id, vec![claim])
+        }
+    };
+    changes.push(db.stmt("UPDATE users SET banner = ?2 WHERE id = ?1", &[V::I(me.id), V::S(&banner)])?);
+    me.commit(db, changes).await?;
+    Ok(())
+}
+
+pub fn drop_banner(db: &Db, id: i64) -> Res<D1PreparedStatement> {
+    db.stmt("UPDATE users SET banner = NULL WHERE id = ?1", &[V::I(id)])
+}
+
+pub async fn remove_banner(db: &Db, me: &Viewer) -> Res<()> {
+    me.commit(db, vec![drop_banner(db, me.id)?]).await?;
+    Ok(())
+}
+
+fn shown_banner(storage: &Storage, stored: &str) -> Option<Banner> {
+    match stored.strip_prefix(LOOK) {
+        Some(n) => n.parse().ok().map(Banner::Look),
+        None => storage.link(&reference(stored)).map(Banner::Url),
+    }
+}
+
 /// One picture, for anyone who may see its owner.
 pub async fn picture(db: &Db, me: &Viewer, id: i64) -> Res<Picture> {
     let sql = format!(
@@ -291,6 +327,7 @@ struct ProfileRow {
     blocks_viewer: i64,
     show_following: i64,
     picture: Option<i64>,
+    banner: Option<String>,
 }
 
 /// A profile and its internal id. Anyone can still see that a blocked account
@@ -300,7 +337,7 @@ pub async fn profile(db: &Db, me: &Viewer, handle: &str) -> Res<(i64, Profile)> 
     let row: ProfileRow = db
         .first(
             "SELECT u.id, u.handle, u.display_name, u.bio, u.status, u.created_at, u.follower_count, \
-               u.following_count, u.post_count, u.show_following, u.picture, \
+               u.following_count, u.post_count, u.show_following, u.picture, u.banner, \
                EXISTS (SELECT 1 FROM follows WHERE follower_id = ?1 AND followee_id = u.id) AS viewer_follows, \
                EXISTS (SELECT 1 FROM follows WHERE follower_id = u.id AND followee_id = ?1) AS follows_viewer, \
                EXISTS (SELECT 1 FROM blocks WHERE blocker_id = ?1 AND blocked_id = u.id) AS viewer_blocks, \
@@ -331,6 +368,7 @@ pub async fn profile(db: &Db, me: &Viewer, handle: &str) -> Res<(i64, Profile)> 
             suspended,
             following_hidden: row.show_following == 0 && row.id != me.id,
             picture: row.picture.filter(|_| show),
+            banner: row.banner.filter(|_| show).and_then(|b| shown_banner(&me.storage, &b)),
         },
     ))
 }
@@ -512,7 +550,7 @@ pub async fn delete(env: &Env, db: &Db, me: &Viewer, confirm: DeleteAccount) -> 
             )?,
             db.stmt(
                 "UPDATE users SET status = 2, is_admin = 0, handle = '~' || id, display_name = 'Deleted account', \
-                 bio = '', picture = NULL, public_key = 'deleted:' || id, password_check = NULL, vault = NULL WHERE id = ?1",
+                 bio = '', picture = NULL, banner = NULL, public_key = 'deleted:' || id, password_check = NULL, vault = NULL WHERE id = ?1",
                 &id(),
             )?,
             db.stmt("DELETE FROM nonces WHERE user_id = ?1", &id())?,

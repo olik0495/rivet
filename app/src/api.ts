@@ -1,5 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { AppError, ChatMessage, Info, LiveEvent, Loaded, Me, Read, Update, Write } from "./types";
+import type { AppError, ChatMessage, FeedItem, Info, LiveEvent, Loaded, Me, NewPost, Read, Update, Write } from "./types";
 
 export const info = () => invoke<Info>("info");
 export const resume = () => invoke<Loaded<Me> | null>("resume");
@@ -31,6 +31,12 @@ export function liveStart(hear: (event: LiveEvent) => void): Promise<void> {
   events.onmessage = hear;
   return invoke<void>("live_start", { events });
 }
+export const fileAdd = (id: number, piece: string) => invoke<void>("file_add", { id, piece });
+export const fileDrop = (ids: number[]) => invoke<void>("file_drop", { ids });
+const hearing = (hear: (part: number) => void) => { const progress = new Channel<number>(); progress.onmessage = hear; return progress; };
+export const share = (post: NewPost, photos: { id: number; width: number; height: number }[], video: { id: number; cover: number | null } | null, hear: (part: number) => void) =>
+  invoke<FeedItem>("share", { post, photos, video, progress: hearing(hear) });
+export const uploadBanner = (id: number, hear: (part: number) => void) => invoke<void>("upload_banner", { id, progress: hearing(hear) });
 export const checkClip = (url: string) => invoke<string>("check_clip", { url });
 export const checkUpdate = (force: boolean) => invoke<Update | null>("check_update", { force });
 export const installUpdate = () => invoke<void>("install_update");

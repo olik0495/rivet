@@ -25,7 +25,7 @@ for (const [name, path] of Object.entries({ "Java 21 (JAVA_HOME)": java, "the An
 
 const env = { ...base, JAVA_HOME: java, ANDROID_HOME: sdk, NDK_HOME: ndk };
 const targets = process.argv.includes("--emulator") ? ["x86_64"] : debug ? ["x86_64", "aarch64"] : ["aarch64", "armv7"];
-const args = ["android", "build", "--apk", "--ci", ...(debug ? ["--debug"] : []), "--target", ...targets];
+const args = ["android", "build", "--apk", "--ci", ...(debug ? ["--debug", "--config", "src-tauri/tauri.debug.conf.json"] : []), "--target", ...targets];
 // Copies from an earlier build for other phones would end up in this APK.
 rmSync(join(root, "app/src-tauri/gen/android/app/src/main/jniLibs"), { recursive: true, force: true });
 // Gradle updates an old APK in place and leaves its dead space inside.

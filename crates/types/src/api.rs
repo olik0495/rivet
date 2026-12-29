@@ -1,4 +1,5 @@
 //! JSON sent between the app and the backend.
+use crate::upload::{FileKind, Format};
 use serde::{Deserialize, Serialize};
 
 pub const PAGE_SIZE: usize = 20;
@@ -172,6 +173,81 @@ pub struct Profile {
     pub following_hidden: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banner: Option<Banner>,
+}
+
+/// What's on top of a profile. Without one, the app picks colours by username.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Banner {
+    /// The address of a picture.
+    Url(String),
+    /// One of the app's own designs.
+    Look(u8),
+}
+
+pub const BANNER_LOOKS: u8 = 12;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NewBanner {
+    Upload(String),
+    Look(u8),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewUploads {
+    pub files: Vec<NewUpload>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewUpload {
+    pub kind: FileKind,
+    pub format: Format,
+    pub size: i64,
+    /// In lowercase hex.
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Uploads {
+    /// In the order they were asked for.
+    pub files: Vec<UploadPermit>,
+}
+
+/// Permission to send one file with PUT and exactly these headers.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UploadPermit {
+    pub id: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Photo {
+    pub url: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// An uploaded photo in a post. The size only reserves room on the screen.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewPhoto {
+    pub id: String,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewVideo {
+    pub id: String,
+    #[serde(default)]
+    pub cover: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,6 +264,8 @@ pub struct Post {
     pub body: String,
     /// Present on clips, absent on text posts.
     pub media: Option<Media>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub photos: Vec<Photo>,
     pub created_at: i64,
     pub reply_to: Option<i64>,
     pub likes: i64,
@@ -212,6 +290,8 @@ pub struct EmbeddedPost {
     pub author: UserSummary,
     pub body: String,
     pub media: Option<Media>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub photos: Vec<Photo>,
     pub created_at: i64,
 }
 
@@ -316,6 +396,11 @@ pub struct NewPost {
     pub poster_url: Option<String>,
     #[serde(default)]
     pub credit: Option<String>,
+    // Left out when empty, so that servers from before uploads still answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub photos: Vec<NewPhoto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<NewVideo>,
 }
 
 /// The state after a like, repost, follow or block.
@@ -363,6 +448,8 @@ pub struct Report {
     pub post_id: Option<i64>,
     pub post_body: Option<String>,
     pub post_media: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub post_photos: Vec<Photo>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

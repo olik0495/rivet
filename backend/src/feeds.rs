@@ -4,8 +4,11 @@ use crate::{
     auth::{Viewer, now},
     db::{Db, V},
     error::{ApiError, Res},
+    storage::{Storage, reference},
 };
-use rivet_types::api::{Embed, EmbeddedPost, FeedItem, Media, PAGE_SIZE, Page, Post, Thread, UserSummary};
+use rivet_types::api::{
+    Embed, EmbeddedPost, FeedItem, Media, NewPhoto, PAGE_SIZE, Page, Photo, Post, Thread, UserSummary,
+};
 use serde::Deserialize;
 
 const LIMIT: usize = PAGE_SIZE + 1;
@@ -39,6 +42,7 @@ struct Row {
     p_media: Option<String>,
     p_poster: Option<String>,
     p_credit: Option<String>,
+    p_photos: Option<String>,
     p_created: Option<i64>,
     p_reply_to: Option<i64>,
     likes: Option<i64>,
@@ -57,6 +61,7 @@ struct Row {
     q_media: Option<String>,
     q_poster: Option<String>,
     q_credit: Option<String>,
+    q_photos: Option<String>,
     q_created: Option<i64>,
     qa_handle: Option<String>,
     qa_name: Option<String>,
@@ -67,8 +72,21 @@ fn user(handle: Option<String>, name: Option<String>, picture: Option<i64>) -> O
     Some(UserSummary { handle: handle?, display_name: name?, picture })
 }
 
+fn clip(files: &Storage, url: Option<String>, poster: Option<String>, credit: Option<String>) -> Option<Media> {
+    Some(Media { url: files.link(&url?)?, poster: poster.and_then(|p| files.link(&p)), credit })
+}
+
+/// The photos of a post, with addresses that work for a few days.
+pub fn photos(files: &Storage, stored: Option<&str>) -> Vec<Photo> {
+    let stored: Vec<NewPhoto> = stored.and_then(|text| serde_json::from_str(text).ok()).unwrap_or_default();
+    stored
+        .into_iter()
+        .filter_map(|p| Some(Photo { url: files.link(&reference(&p.id))?, width: p.width, height: p.height }))
+        .collect()
+}
+
 impl Row {
-    fn item(self) -> FeedItem {
+    fn item(self, files: &Storage) -> FeedItem {
         let quoted = self.quote_of.map(|_| Embed {
             post: (self.q_ok == Some(1))
                 .then(|| {
@@ -76,7 +94,8 @@ impl Row {
                         id: self.q_id?,
                         author: user(self.qa_handle, self.qa_name, self.qa_pic)?,
                         body: self.q_body.unwrap_or_default(),
-                        media: self.q_media.map(|url| Media { url, poster: self.q_poster, credit: self.q_credit }),
+                        media: clip(files, self.q_media, self.q_poster, self.q_credit),
+                        photos: photos(files, self.q_photos.as_deref()),
                         created_at: self.q_created?,
                     })
                 })
@@ -88,7 +107,8 @@ impl Row {
                     id: self.p_id?,
                     author: user(self.a_handle, self.a_name, self.a_pic)?,
                     body: self.p_body.unwrap_or_default(),
-                    media: self.p_media.map(|url| Media { url, poster: self.p_poster, credit: self.p_credit }),
+                    media: clip(files, self.p_media, self.p_poster, self.p_credit),
+                    photos: photos(files, self.p_photos.as_deref()),
                     created_at: self.p_created?,
                     reply_to: self.p_reply_to,
                     likes: self.likes?,
@@ -111,14 +131,14 @@ async fn fill(db: &Db, page: &str, values: &[V<'_>]) -> Res<Vec<Row>> {
     let sql = format!(
         "WITH page (id, author_id, repost_of, ord) AS MATERIALIZED ({page}) \
          SELECT page.id AS item_id, page.ord, ru.handle AS r_handle, ru.display_name AS r_name, ru.picture AS r_pic, \
-           p.id AS p_id, p.body AS p_body, p.media_url AS p_media, p.poster_url AS p_poster, p.credit AS p_credit, \
+           p.id AS p_id, p.body AS p_body, p.media_url AS p_media, p.poster_url AS p_poster, p.credit AS p_credit, p.photos AS p_photos, \
            p.created_at AS p_created, p.reply_to AS p_reply_to, p.like_count AS likes, p.reply_count AS replies, \
            p.repost_count AS reposts, p.quote_count AS quotes, p.quote_of, \
            a.handle AS a_handle, a.display_name AS a_name, a.picture AS a_pic, \
            (p.deleted_at IS NULL AND a.status = 0 AND NOT {hidden_author}) AS p_ok, \
            EXISTS (SELECT 1 FROM likes WHERE user_id = ?1 AND post_id = p.id) AS liked, \
            EXISTS (SELECT 1 FROM posts x WHERE x.author_id = ?1 AND x.repost_of = p.id) AS reposted, \
-           q.id AS q_id, q.body AS q_body, q.media_url AS q_media, q.poster_url AS q_poster, q.credit AS q_credit, \
+           q.id AS q_id, q.body AS q_body, q.media_url AS q_media, q.poster_url AS q_poster, q.credit AS q_credit, q.photos AS q_photos, \
            q.created_at AS q_created, qa.handle AS qa_handle, qa.display_name AS qa_name, qa.picture AS qa_pic, \
            (q.deleted_at IS NULL AND qa.status = 0 AND NOT {hidden_quoted}) AS q_ok \
          FROM page \
@@ -135,14 +155,15 @@ async fn fill(db: &Db, page: &str, values: &[V<'_>]) -> Res<Vec<Row>> {
 }
 
 /// Turns up to `LIMIT` rows into a page plus a cursor for the next one.
-fn paginate(mut rows: Vec<Row>) -> Page<FeedItem> {
+fn paginate(me: &Viewer, mut rows: Vec<Row>) -> Page<FeedItem> {
     let more = rows.len() > PAGE_SIZE;
     rows.truncate(PAGE_SIZE);
     let next = more.then(|| rows.last().map(|r| r.ord.abs())).flatten();
     let mut seen = std::collections::HashSet::new();
     // The same post can arrive twice, for example posted by one friend and
     // reposted by another. Keep the newest mention.
-    let items = rows.into_iter().filter(|r| r.p_id.is_none_or(|id| seen.insert(id))).map(Row::item).collect();
+    let items =
+        rows.into_iter().filter(|r| r.p_id.is_none_or(|id| seen.insert(id))).map(|r| r.item(&me.storage)).collect();
     Page { items, next }
 }
 
@@ -178,7 +199,7 @@ pub async fn home(db: &Db, me: &Viewer, cursor: Option<i64>) -> Res<Page<FeedIte
             break;
         }
     }
-    Ok(paginate(rows))
+    Ok(paginate(me, rows))
 }
 
 pub async fn explore_recent(db: &Db, me: &Viewer, cursor: Option<i64>) -> Res<Page<FeedItem>> {
@@ -188,7 +209,7 @@ pub async fn explore_recent(db: &Db, me: &Viewer, cursor: Option<i64>) -> Res<Pa
          ORDER BY p.id DESC LIMIT {LIMIT}",
         visible_author("p.author_id")
     );
-    Ok(paginate(fill(db, &page, &[V::I(me.id), V::I(cursor.unwrap_or(NEWEST))]).await?))
+    Ok(paginate(me, fill(db, &page, &[V::I(me.id), V::I(cursor.unwrap_or(NEWEST))]).await?))
 }
 
 pub async fn clips(db: &Db, me: &Viewer, cursor: Option<i64>) -> Res<Page<FeedItem>> {
@@ -198,7 +219,7 @@ pub async fn clips(db: &Db, me: &Viewer, cursor: Option<i64>) -> Res<Page<FeedIt
          ORDER BY p.id DESC LIMIT {LIMIT}",
         visible_author("p.author_id")
     );
-    Ok(paginate(fill(db, &page, &[V::I(me.id), V::I(cursor.unwrap_or(NEWEST))]).await?))
+    Ok(paginate(me, fill(db, &page, &[V::I(me.id), V::I(cursor.unwrap_or(NEWEST))]).await?))
 }
 
 /// The popular list is worked out at most once every ten minutes and stored as
@@ -239,7 +260,7 @@ pub async fn explore_popular(db: &Db, me: &Viewer, cursor: Option<i64>) -> Res<P
         visible_author("p.author_id")
     );
     let rows = fill(db, &page, &[V::I(me.id), V::I(start), V::I(end)]).await?;
-    Ok(Page { items: rows.into_iter().map(Row::item).collect(), next: (end < size).then_some(end) })
+    Ok(Page { items: rows.into_iter().map(|r| r.item(&me.storage)).collect(), next: (end < size).then_some(end) })
 }
 
 pub async fn profile(db: &Db, me: &Viewer, user_id: i64, tab: &str, cursor: Option<i64>) -> Res<Page<FeedItem>> {
@@ -255,7 +276,7 @@ pub async fn profile(db: &Db, me: &Viewer, user_id: i64, tab: &str, cursor: Opti
          ORDER BY p.id DESC LIMIT {LIMIT}",
         visible_author("?2")
     );
-    Ok(paginate(fill(db, &page, &[V::I(me.id), V::I(user_id), V::I(cursor.unwrap_or(NEWEST))]).await?))
+    Ok(paginate(me, fill(db, &page, &[V::I(me.id), V::I(user_id), V::I(cursor.unwrap_or(NEWEST))]).await?))
 }
 
 /// Replies are listed oldest first, so the cursor moves upwards.
@@ -266,7 +287,7 @@ pub async fn replies(db: &Db, me: &Viewer, post_id: i64, cursor: Option<i64>) ->
          ORDER BY p.id LIMIT {LIMIT}",
         visible_author("p.author_id")
     );
-    Ok(paginate(fill(db, &page, &[V::I(me.id), V::I(post_id), V::I(cursor.unwrap_or(0))]).await?))
+    Ok(paginate(me, fill(db, &page, &[V::I(me.id), V::I(post_id), V::I(cursor.unwrap_or(0))]).await?))
 }
 
 /// A post together with the posts it answers.
@@ -279,14 +300,14 @@ pub async fn thread(db: &Db, me: &Viewer, post_id: i64) -> Res<Thread> {
          SELECT id, author_id, NULL, -depth FROM up"
     );
     let items: Vec<FeedItem> =
-        fill(db, &page, &[V::I(me.id), V::I(post_id)]).await?.into_iter().map(Row::item).collect();
+        fill(db, &page, &[V::I(me.id), V::I(post_id)]).await?.into_iter().map(|r| r.item(&me.storage)).collect();
     if items.is_empty() { Err(ApiError::unavailable()) } else { Ok(Thread { items }) }
 }
 
 pub async fn single(db: &Db, me: &Viewer, post_id: i64) -> Res<FeedItem> {
     let rows =
         fill(db, "SELECT id, author_id, NULL, 0 FROM posts WHERE id = ?2", &[V::I(me.id), V::I(post_id)]).await?;
-    rows.into_iter().next().map(Row::item).ok_or_else(ApiError::unavailable)
+    rows.into_iter().next().map(|r| r.item(&me.storage)).ok_or_else(ApiError::unavailable)
 }
 
 /// Turns free text into a safe full-text query: quoted words, all required.
@@ -311,7 +332,7 @@ pub async fn search(db: &Db, me: &Viewer, input: &str, cursor: Option<i64>) -> R
          ORDER BY f.rowid DESC LIMIT {LIMIT}",
         visible_author("p.author_id")
     );
-    Ok(paginate(fill(db, &page, &[V::I(me.id), V::S(&query), V::I(cursor.unwrap_or(NEWEST))]).await?))
+    Ok(paginate(me, fill(db, &page, &[V::I(me.id), V::S(&query), V::I(cursor.unwrap_or(NEWEST))]).await?))
 }
 
 #[cfg(test)]

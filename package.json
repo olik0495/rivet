@@ -10,7 +10,7 @@
     "dev:api": "node scripts/backend.mjs",
     "test:api": "node scripts/test-api.mjs",
     "test:app": "node scripts/test-app.mjs",
-    "dev:app": "npm run tauri -w app -- dev",
+    "dev:app": "npm run tauri -w app -- dev --config src-tauri/tauri.debug.conf.json",
     "site": "node scripts/build-site.mjs",
     "check:config": "node scripts/check-config.mjs",
     "test:android": "node scripts/test-android.mjs",

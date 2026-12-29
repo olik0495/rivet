@@ -3,6 +3,7 @@ import { compose, confirm, menu, report, type MenuItem } from "./dialogs";
 import { h, icon, toast, type Icon } from "./dom";
 import { avatar, fullTime, number, rich, time } from "./format";
 import { inlineVideo, still } from "./inline";
+import { gallery } from "./photos";
 import { forget, refreshInbox } from "./live";
 import { forgetScreens, isKept } from "./router";
 import { state } from "./state";
@@ -56,6 +57,7 @@ export function embed(post: EmbeddedPost | null): HTMLElement {
   if (!post) return h("div", { class: "embed" }, unavailable());
   return h("div", { class: "embed" }, h("div", { class: "row" }, avatar(post.author), byline(post.author, post.created_at)),
     post.body ? h("p", { class: "body" }, rich(post.body)) : null, post.media ? clipCard(post.id, post.media, true) : null,
+    post.photos?.length ? gallery(post.photos, post.author) : null,
     h("a", { class: "cover", href: `#/p/${post.id}`, "aria-label": `Open post by ${post.author.display_name}` }));
 }
 
@@ -136,6 +138,7 @@ export function postCard(item: FeedItem, options: { focus?: boolean; threaded?: 
     h("div", { class: "content" }, options.focus ? null : byline(post.author, post.created_at),
       post.body ? h("p", { class: "body" }, rich(post.body)) : null,
       post.media ? clipCard(post.id, post.media) : null,
+      post.photos?.length ? gallery(post.photos, post.author) : null,
       post.quoted ? embed(post.quoted.post) : null,
       options.focus ? h("p", { class: "when" }, fullTime(post.created_at)) : null,
       actions),

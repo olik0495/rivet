@@ -7,6 +7,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import * as storage from "./storage.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const backend = join(root, "backend");
@@ -53,7 +54,10 @@ export function migrate(state) {
 
 /** Starts wrangler and resolves once the API answers. */
 export async function start({ state, port, config = "wrangler.toml", quiet = false }) {
-  const args = [wranglerBin, "dev", "--config", config, "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state];
+  // The app reads files from it directly. See scripts/storage.mjs.
+  const files = await storage.start({ folder: join(state, "files"), port: port + 100 });
+  const vars = Object.entries(files.vars).flatMap(([name, value]) => ["--var", `${name}:${value}`]);
+  const args = [wranglerBin, "dev", "--config", config, "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state, ...vars];
   const child = spawn(process.execPath, args, { cwd: backend, env, stdio: quiet ? ["ignore", "pipe", "pipe"] : "inherit" });
   let log = "";
   child.stdout?.on("data", (d) => (log += d));
@@ -61,7 +65,7 @@ export async function start({ state, port, config = "wrangler.toml", quiet = fal
   for (let waited = 0; waited < 600; waited++) {
     if (child.exitCode !== null) throw new Error(`The backend stopped early.\n${log}`);
     const up = await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.ok, () => false);
-    if (up) return { child, log: () => log };
+    if (up) return { child, files, log: () => log };
     await new Promise((r) => setTimeout(r, 500));
   }
   child.kill();

@@ -58,6 +58,18 @@ impl From<worker::Error> for ApiError {
             Self::new(429, "signup_limited", "Too many new accounts today. Please try again tomorrow.")
         } else if has("rivet:login_limited") {
             Self::new(429, "login_limited", "Too many login attempts today. Please try again tomorrow.")
+        } else if has("rivet:storage_full") {
+            Self::new(507, "storage_full", "Rivet's storage is full, so photos and videos can't be added right now.")
+        } else if has("rivet:own_storage_full") {
+            Self::new(
+                507,
+                "storage_full",
+                "You've used all your storage. Delete some posts with videos or photos first.",
+            )
+        } else if has("rivet:uploads_limited") {
+            Self::new(429, "uploads_limited", "You've uploaded a lot today. Please try again tomorrow.")
+        } else if has("rivet:upload_used") {
+            Self::new(409, "upload_missing", "That file was already used. Please add it again.")
         } else if has("nonces.") {
             Self::new(401, "replayed", "This request was already used.")
         } else if has("users.handle") {
@@ -81,6 +93,8 @@ mod tests {
         for (text, code) in [
             ("D1_ERROR: rivet:rate_limited: SQLITE_CONSTRAINT", "rate_limited"),
             ("D1_ERROR: rivet:login_limited: SQLITE_CONSTRAINT", "login_limited"),
+            ("D1_ERROR: rivet:own_storage_full: SQLITE_CONSTRAINT", "storage_full"),
+            ("D1_ERROR: rivet:uploads_limited: SQLITE_CONSTRAINT", "uploads_limited"),
             ("D1_ERROR: UNIQUE constraint failed: nonces.user_id, nonces.ts, nonces.nonce", "replayed"),
             ("D1_ERROR: UNIQUE constraint failed: users.handle", "handle_taken"),
             ("Your account has exceeded D1's free tier daily row read limit.", "daily_limit"),

@@ -2,6 +2,7 @@ import { asError, write } from "../api";
 import { busy, h, toast } from "../dom";
 import { external, time } from "../format";
 import { empty, pagedList } from "../list";
+import { gallery } from "../photos";
 import { page, type View } from "../router";
 import type { Report } from "../types";
 
@@ -21,7 +22,8 @@ export function moderation(): View {
           ` · reported by @${r.reporter} · `, time(r.created_at)),
         r.detail ? h("p", { class: "body" }, r.detail) : null,
         r.post_id ? h("div", { class: "embed" }, h("p", { class: "body" }, r.post_body || "(no text)"),
-          r.post_media ? h("button", { class: "link", onclick: () => external(r.post_media!) }, "Open video in browser") : null) : null,
+          r.post_media ? h("button", { class: "link", onclick: () => external(r.post_media!) }, "Open video in browser") : null,
+          r.post_photos?.length ? gallery(r.post_photos, { handle: r.subject, display_name: `@${r.subject}` }) : null) : null,
         h("div", { class: "row wrap" }, act("dismiss", "Dismiss"), r.post_id ? act("remove_post", "Remove post", true) : null, act("suspend_user", "Suspend account", true)));
       return card;
     },

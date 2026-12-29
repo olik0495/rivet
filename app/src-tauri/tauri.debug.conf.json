@@ -1,0 +1,4 @@
+{ "app": { "security": { "csp": {
+  "img-src": "'self' data: blob: https: http://127.0.0.1:*",
+  "media-src": "blob: https: http://127.0.0.1:*"
+} } } }

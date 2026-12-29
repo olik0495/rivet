@@ -5,11 +5,12 @@ mod db;
 mod error;
 mod feeds;
 mod hub;
-mod media;
 mod notify;
 mod posts;
 mod safety;
 mod stickers;
+mod storage;
+mod uploads;
 mod users;
 
 use auth::{Incoming, Viewer};
@@ -17,10 +18,10 @@ use db::Db;
 use error::{ApiError, Res};
 use rivet_types::api::{Challenge, ChallengeRequest, Done, Login, PasswordLogin, ResolveReport, Seen, Switch};
 use serde::Serialize;
-use worker::{Context, Env, Request, Response, ScheduleContext, ScheduledEvent, console_error, event};
+use worker::{Context, Env, Method, Request, Response, ScheduleContext, ScheduledEvent, console_error, event};
 
 #[event(fetch)]
-async fn fetch(mut req: Request, env: Env, _ctx: Context) -> worker::Result<Response> {
+async fn fetch(mut req: Request, env: Env, ctx: Context) -> worker::Result<Response> {
     let db = Db::new(env.d1("DB")?);
     let mut response = match route(&mut req, &env, &db).await {
         Ok(response) => response,
@@ -28,6 +29,15 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> worker::Result<Resp
     };
     if response.status_code() == 101 {
         return Ok(response); // an open live connection
+    }
+    // What was just deleted leaves the storage too, without making anyone wait.
+    if response.status_code() == 200 && may_free_files(&req) {
+        let d1 = env.d1("DB")?;
+        let env = env.clone();
+        ctx.wait_until(async move {
+            // What fails here is tried again every hour.
+            let _ = uploads::sweep(&env, &Db::new(d1), 12).await;
+        });
     }
     let headers = response.headers_mut();
     headers.set("cache-control", "no-store")?;
@@ -40,18 +50,40 @@ async fn fetch(mut req: Request, env: Env, _ctx: Context) -> worker::Result<Resp
     Ok(response)
 }
 
+/// Whether this request may have removed a post, a banner or an account.
+fn may_free_files(req: &Request) -> bool {
+    let path = req.path();
+    let path: Vec<&str> = path.trim_matches('/').split('/').collect();
+    match req.method() {
+        Method::Delete => {
+            matches!(path[..], ["v1", "posts", _] | ["v1", "me"] | ["v1", "me", "banner"] | ["v1", "admin", ..])
+        }
+        Method::Put => path == ["v1", "me", "banner"],
+        Method::Post => path.starts_with(&["v1", "admin"]),
+        _ => false,
+    }
+}
+
+const HOURLY: &str = "47 * * * *";
+
 /// Runs once a day, so that sign-up fingerprints and used codes don't stay
 /// longer than the privacy page says, even when nobody uses the app.
 #[event(scheduled)]
-async fn cleanup(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
+async fn cleanup(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     let cleaned = match env.d1("DB") {
         Ok(d1) => {
             let db = Db::new(d1);
+            // Each file takes two requests, and one run may make fifty.
+            let swept = uploads::sweep(&env, &db, 20).await.is_ok();
+            if event.cron() == HOURLY {
+                return;
+            }
             // One that fails must not stop the others.
             let results = [
                 auth::forget_expired(&db).await.is_ok(),
                 users::seal_old_vaults(&env, &db).await.is_ok(),
                 stickers::clean_up(&db).await.is_ok(),
+                swept,
             ];
             results.iter().all(|ok| *ok)
         }
@@ -123,7 +155,7 @@ async fn route(req: &mut Request, env: &Env, db: &Db) -> Res<Response> {
     let signed = auth::verify_request(req, &incoming)?;
     // The same per account, for someone who spreads requests over addresses.
     brake(env, "KEY_LIMITER", &signed.public_key).await?;
-    let me = Viewer::from_request(db, &incoming, signed).await?;
+    let me = Viewer::from_request(env, db, &incoming, signed).await?;
     if (method, path.as_slice()) == ("GET", &["v1", "live"]) {
         if req.headers().get("upgrade")?.is_none_or(|u| !u.eq_ignore_ascii_case("websocket")) {
             return Err(ApiError::new(426, "upgrade", "This address is for live connections."));
@@ -156,6 +188,8 @@ async fn signed_in(incoming: &Incoming, method: &str, path: &[&str], env: &Env, 
         }
         ("PUT", ["v1", "me", "picture"]) => json(users::set_picture(db, me, incoming.json()?).await?),
         ("DELETE", ["v1", "me", "picture"]) => done(users::remove_picture(db, me).await?),
+        ("PUT", ["v1", "me", "banner"]) => done(users::set_banner(db, me, incoming.json()?).await?),
+        ("DELETE", ["v1", "me", "banner"]) => done(users::remove_banner(db, me).await?),
         ("GET", ["v1", "pictures", picture]) => json(users::picture(db, me, id(picture)?).await?),
         ("PUT" | "DELETE", ["v1", "me", "notify"]) => done(notify::set(env, db, me, &incoming.json()?, on).await?),
 
@@ -198,6 +232,7 @@ async fn signed_in(incoming: &Incoming, method: &str, path: &[&str], env: &Env, 
         ("PUT" | "DELETE", ["v1", "users", handle, "follow"]) => json(users::follow(env, db, me, handle, on).await?),
         ("PUT" | "DELETE", ["v1", "users", handle, "block"]) => json(users::block(env, db, me, handle, on).await?),
 
+        ("POST", ["v1", "uploads"]) => json(uploads::permit(env, db, me, incoming.json()?).await?),
         ("POST", ["v1", "posts"]) => json(posts::create(db, me, incoming.json()?).await?),
         ("GET", ["v1", "posts", post]) => json(feeds::thread(db, me, id(post)?).await?),
         ("DELETE", ["v1", "posts", post]) => done(posts::delete(db, me, id(post)?).await?),
@@ -216,6 +251,7 @@ async fn signed_in(incoming: &Incoming, method: &str, path: &[&str], env: &Env, 
             done(safety::set_suspended(db, me, handle, on).await?)
         }
         ("DELETE", ["v1", "admin", "users", handle, "picture"]) => done(safety::remove_picture(db, me, handle).await?),
+        ("DELETE", ["v1", "admin", "users", handle, "banner"]) => done(safety::remove_banner(db, me, handle).await?),
         _ => Err(ApiError::not_found()),
     }
 }

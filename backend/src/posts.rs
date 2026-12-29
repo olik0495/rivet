@@ -3,10 +3,12 @@ use crate::{
     db::{Db, V, opt, rows},
     error::{ApiError, Res},
     feeds::{self, blocked},
-    media::{ClipSource, ExternalLinks, MediaStorage},
+    storage, uploads,
 };
 use rivet_types::{
     api::{FeedItem, NewPost, Toggled},
+    media,
+    upload::{FileKind, MAX_PHOTOS},
     validate,
 };
 use serde::Deserialize;
@@ -35,9 +37,15 @@ async fn target_author(db: &Db, me: &Viewer, post_id: i64) -> Res<i64> {
 
 pub async fn create(db: &Db, me: &Viewer, new: NewPost) -> Res<FeedItem> {
     let body = validate::post_body(&new.body)?;
-    let clip = match new.media_url.as_deref() {
-        Some(url) => Some(ExternalLinks.accept(&ClipSource { url, poster: new.poster_url.as_deref() })?),
-        None => None,
+    // A clip is either an uploaded video or a link to one somewhere else.
+    let clip = match (&new.video, new.media_url.as_deref()) {
+        (Some(_), Some(_)) => return Err(ApiError::invalid("Add either a video or a link to one.")),
+        (Some(video), None) => Some((storage::reference(&video.id), video.cover.as_deref().map(storage::reference))),
+        (None, Some(url)) => {
+            let poster = new.poster_url.as_deref().map(str::trim).filter(|p| !p.is_empty());
+            Some((media::clip_url(url)?, poster.map(media::poster_url).transpose()?))
+        }
+        (None, None) => None,
     };
     let credit = match new.credit.as_deref().map(validate::credit).transpose()? {
         Some(c) if clip.is_some() && !c.is_empty() => Some(c),
@@ -49,29 +57,51 @@ pub async fn create(db: &Db, me: &Viewer, new: NewPost) -> Res<FeedItem> {
     if new.reply_to.is_some() && new.quote_of.is_some() {
         return Err(ApiError::invalid("A post can't be a reply and a quote at once."));
     }
-    if body.is_empty() && clip.is_none() {
+    if new.photos.len() > MAX_PHOTOS || (clip.is_some() && !new.photos.is_empty()) {
+        return Err(ApiError::invalid("You can add up to 4 photos, or one video."));
+    }
+    if new.photos.iter().any(|p| !(1..=10_000).contains(&p.width) || !(1..=10_000).contains(&p.height)) {
+        return Err(ApiError::invalid("That photo can't be used."));
+    }
+    if body.is_empty() && clip.is_none() && new.photos.is_empty() {
         return Err(ApiError::invalid("Write something first."));
     }
     if let Some(id) = new.reply_to.or(new.quote_of) {
         target_author(db, me, id).await?;
     }
-    let insert = db.stmt(
-        "INSERT INTO posts (author_id, kind, body, media_url, poster_url, credit, reply_to, quote_of, created_at) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) RETURNING id",
+    let mut files: Vec<(FileKind, &str)> = new.photos.iter().map(|p| (FileKind::Photo, p.id.as_str())).collect();
+    if let Some(video) = &new.video {
+        files.push((FileKind::Video, &video.id));
+        files.extend(video.cover.as_deref().map(|id| (FileKind::Cover, id)));
+    }
+    let photos = match new.photos.as_slice() {
+        [] => None,
+        photos => Some(serde_json::to_string(photos).map_err(|_| ApiError::internal("photos"))?),
+    };
+    let mut changes = if files.is_empty() { vec![] } else { vec![uploads::claim(db, me, &files).await?] };
+    changes.push(db.stmt(
+        "INSERT INTO posts (author_id, kind, body, media_url, poster_url, credit, reply_to, quote_of, created_at, photos) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) RETURNING id",
         &[
             V::I(me.id),
             V::I(clip.is_some().into()),
             V::S(&body),
-            V::O(clip.as_ref().map(|c| c.url.as_str())),
-            V::O(clip.as_ref().and_then(|c| c.poster.as_deref())),
+            V::O(clip.as_ref().map(|c| c.0.as_str())),
+            V::O(clip.as_ref().and_then(|c| c.1.as_deref())),
             V::O(credit.as_deref()),
             opt(new.reply_to),
             opt(new.quote_of),
             V::I(now()),
+            V::O(photos.as_deref()),
         ],
-    )?;
-    let results = me.commit(db, vec![insert]).await?;
-    let id = rows::<Id>(&results[0])?.first().map(|r| r.id).ok_or_else(|| ApiError::internal("no id"))?;
+    )?);
+    let results = me.commit(db, changes).await?;
+    let id = results
+        .last()
+        .map(rows::<Id>)
+        .transpose()?
+        .and_then(|r| r.first().map(|r| r.id))
+        .ok_or_else(|| ApiError::internal("no id"))?;
     feeds::single(db, me, id).await
 }
 
@@ -80,7 +110,7 @@ pub async fn create(db: &Db, me: &Viewer, new: NewPost) -> Res<FeedItem> {
 pub fn remove(db: &Db, condition: &str, values: &[V]) -> Res<D1PreparedStatement> {
     db.stmt(
         &format!(
-            "UPDATE posts SET deleted_at = ?1, body = '', media_url = NULL, poster_url = NULL, credit = NULL \
+            "UPDATE posts SET deleted_at = ?1, body = '', media_url = NULL, poster_url = NULL, credit = NULL, photos = NULL \
              WHERE deleted_at IS NULL AND {condition} RETURNING id"
         ),
         values,

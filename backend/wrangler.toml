@@ -9,9 +9,17 @@ preview_urls = false
 command = "worker-build --release"
 watch_dir = ["src", "../crates/types/src"]
 
-# Daily cleanup of expired codes and sign-up fingerprints.
+# Daily cleanup of expired codes and sign-up fingerprints, and every hour the
+# files of deleted posts. The hourly one is also named in src/lib.rs.
 [triggers]
-crons = ["17 0 * * *"]
+crons = ["17 0 * * *", "47 * * * *"]
+
+# The private bucket for photos and videos, for example
+# "https://s3.eu-central-003.backblazeb2.com". Without it, people can only use
+# links. Its two keys, STORAGE_KEY_ID and STORAGE_KEY, are secrets: see README.md.
+[vars]
+STORAGE_ENDPOINT = ""
+STORAGE_BUCKET = ""
 
 # Keep error messages, but no log of who requested what.
 [observability]

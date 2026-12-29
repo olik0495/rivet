@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { d1, env, migrate, prepare, run, start } from "./backend.mjs";
+import { d1, env, migrate, prepare, start } from "./backend.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const state = mkdtempSync(join(tmpdir(), "rivet-test-"));
@@ -23,6 +23,10 @@ try {
   migrate(state);
   d1(state, ["execute", "rivet", "--file", join(root, "scripts", "test-seed.sql")]);
   backend = await start({ state, port, config: "wrangler.test.toml", quiet: true });
+  for (const name of ["forgotten.jpg", "waiting.jpg", "used.jpg"]) {
+    writeFileSync(join(backend.files.folder, name), "x");
+    writeFileSync(join(backend.files.folder, `${name}.json`), JSON.stringify({ version: "v1", type: "image/jpeg" }));
+  }
   // The daily cleanup, checked first because sign-ups and posts also clean up.
   const old = "SELECT (SELECT COUNT(*) FROM nonces WHERE nonce LIKE 'test-%') AS codes, (SELECT COUNT(*) FROM signup_log) AS signups, (SELECT COUNT(*) FROM login_log) AS logins, (SELECT COUNT(*) FROM users WHERE vault IS NOT NULL AND vault NOT LIKE 's1.%') AS bare, (SELECT GROUP_CONCAT(id) FROM (SELECT id FROM stickers WHERE id IN ('unused', 'saved', 'sent', 'new') ORDER BY id)) || '/' || (SELECT COUNT(*) FROM saved_stickers WHERE user_id = -1) AS stickers";
   const count = () => JSON.parse(d1(state, ["execute", "rivet", "--json", "--command", old]))[0].results[0];
@@ -31,10 +35,20 @@ try {
   const after = count();
   if (!cleanup.ok || before.codes !== 2 || before.signups !== 2 || before.logins !== 2 || after.codes !== 1 || after.signups !== 1 || after.logins !== 1 || before.bare !== 1 || after.bare !== 0 || before.stickers !== "new,saved,sent,unused/2" || after.stickers !== "new,saved,sent/1")
     throw new Error(`The daily cleanup didn't work: ${cleanup.status} ${JSON.stringify({ before, after })}`);
+  const kept = backend.files.names().sort().join();
+  const [{ bytes }] = JSON.parse(d1(state, ["execute", "rivet", "--json", "--command", "SELECT bytes FROM storage_use WHERE user_id = 0"]))[0].results;
+  if (kept !== "used.jpg,waiting.jpg" || bytes !== 11) throw new Error(`Forgotten uploads weren't removed: ${kept}, ${bytes} bytes noted`);
+  let full = "";
+  try { d1(state, ["execute", "rivet", "--command", "INSERT INTO uploads (id, user_id, kind, size, created_at) VALUES ('huge', -2, 1, 9000000000, 1)"]); } catch (error) { full = error.message; }
+  if (!full.includes("rivet:storage_full")) throw new Error(`The storage limit doesn't hold: ${full}`);
+  console.log("Forgotten uploads are deleted, and the storage can't go over its limit.");
   console.log("The daily cleanup removes only expired rows and unused stickers, and seals old vaults.");
   if ((await compiled) !== 0) throw new Error("The tests don't compile.");
   const args = ["test", "-q", "-p", "rivet-e2e", "--", ...process.argv.slice(2)];
-  status = run("cargo", args, { env: { ...env, RIVET_TEST_API: `http://127.0.0.1:${port}` } }).status ?? 1;
+  // Not `run`, which would keep the local storage from answering meanwhile.
+  status = await new Promise((done) =>
+    spawn("cargo", args, { cwd: root, env: { ...env, RIVET_TEST_API: `http://127.0.0.1:${port}` }, stdio: "inherit" }).on("exit", (code) => done(code ?? 1)),
+  );
   if (count().bare !== 0) { console.error("An account key was stored without the server's seal."); status = 1; }
   const errors = backend.log().split("\n").filter((l) => /internal error|\[ERROR\]|Uncaught|panicked/i.test(l));
   if (errors.length) {

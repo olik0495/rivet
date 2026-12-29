@@ -76,7 +76,7 @@ jobs:
       - run: cargo clippy -p rivet-app --all-targets -- -D warnings
       - run: cargo test -p rivet-app
       - run: cargo install --locked tauri-driver worker-build@^0.10
-      - run: npm run tauri -w app -- build --debug --no-bundle
+      - run: npm run tauri -w app -- build --debug --no-bundle --config src-tauri/tauri.debug.conf.json
       - name: Play clips in the real app
         run: |
           dbus-run-session -- bash -c '

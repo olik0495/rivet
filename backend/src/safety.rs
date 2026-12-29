@@ -3,7 +3,7 @@ use crate::{
     auth::{Viewer, now},
     db::{Db, V, rows},
     error::{ApiError, Res},
-    posts, users,
+    feeds, posts, users,
 };
 use rivet_types::{
     api::{AdminAction, NewReport, PAGE_SIZE, Page, Report},
@@ -60,6 +60,7 @@ struct ReportRow {
     post_id: i64,
     post_body: Option<String>,
     post_media: Option<String>,
+    photos: Option<String>,
 }
 
 pub async fn open_reports(db: &Db, me: &Viewer, cursor: Option<i64>) -> Res<Page<Report>> {
@@ -68,7 +69,7 @@ pub async fn open_reports(db: &Db, me: &Viewer, cursor: Option<i64>) -> Res<Page
         .all(
             &format!(
                 "SELECT r.id, r.reason, r.detail, r.created_at, a.handle AS reporter, s.handle AS subject, \
-                   s.status AS subject_status, r.post_id, p.body AS post_body, p.media_url AS post_media \
+                   s.status AS subject_status, r.post_id, p.body AS post_body, p.media_url AS post_media, p.photos \
                  FROM reports r INDEXED BY reports_open JOIN users a ON a.id = r.reporter_id \
                  JOIN users s ON s.id = r.subject_id LEFT JOIN posts p ON p.id = r.post_id \
                  WHERE r.resolved_at IS NULL AND r.id > ?1 ORDER BY r.id LIMIT {}",
@@ -93,7 +94,8 @@ pub async fn open_reports(db: &Db, me: &Viewer, cursor: Option<i64>) -> Res<Page
                 subject_suspended: r.subject_status == 1,
                 post_id: (r.post_id != 0).then_some(r.post_id),
                 post_body: r.post_body,
-                post_media: r.post_media,
+                post_media: r.post_media.and_then(|url| me.storage.link(&url)),
+                post_photos: feeds::photos(&me.storage, r.photos.as_deref()),
             })
             .collect(),
     })
@@ -173,6 +175,13 @@ pub async fn remove_picture(db: &Db, me: &Viewer, handle: &str) -> Res<()> {
     let mut changes = users::drop_picture(db, id)?;
     changes.push(log(db, me, "remove_picture", &format!("user:{id}"))?);
     me.commit(db, changes).await?;
+    Ok(())
+}
+
+pub async fn remove_banner(db: &Db, me: &Viewer, handle: &str) -> Res<()> {
+    me.require_admin()?;
+    let (id, _) = users::profile(db, me, handle).await?;
+    me.commit(db, vec![users::drop_banner(db, id)?, log(db, me, "remove_banner", &format!("user:{id}"))?]).await?;
     Ok(())
 }
 

@@ -78,7 +78,7 @@ const searchPage = (title: string, value: string, ...children: Node[]) =>
 export function explore(which: string): View {
   const wall = which === "clips";
   const list = wall
-    ? clipGrid((cursor) => ({ kind: "clips", cursor }), () => empty("No clips yet", "Share a direct link to a vertical video to start.", h("button", { class: "button", onclick: () => compose({ clip: true }) }, "Add a clip")))
+    ? clipGrid((cursor) => ({ kind: "clips", cursor }), () => empty("No clips yet", "Share the first video.", h("button", { class: "button", onclick: () => compose({ clip: true }) }, "Add a clip")))
     : postList((cursor) => ({ kind: "recent", cursor }), () => empty("Nothing here yet", "Be the first to post something.", h("button", { class: "button", onclick: () => compose() }, "Write a post")));
   const node = searchPage("Explore", "", tabs("Explore", [["Latest", "#/explore/recent", !wall], ["Clips", "#/explore/clips", wall]]), list);
   return { title: "Explore", node, ...live(list, (i) => !wall && i.post?.reply_to === null) };

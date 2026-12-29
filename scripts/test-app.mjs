@@ -50,7 +50,7 @@ async function logIn(app, handle, secret) {
 
 try {
   if (!process.argv.includes("--skip-build")) {
-    const built = run(process.execPath, [join(root, "node_modules/@tauri-apps/cli/tauri.js"), "build", "--debug", "--no-bundle"], { cwd: join(root, "app") });
+    const built = run(process.execPath, [join(root, "node_modules/@tauri-apps/cli/tauri.js"), "build", "--debug", "--no-bundle", "--config", "src-tauri/tauri.debug.conf.json"], { cwd: join(root, "app") });
     if (built.status !== 0) throw new Error("The app doesn't build.");
   }
   prepare();

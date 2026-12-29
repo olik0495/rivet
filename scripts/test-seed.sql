@@ -18,3 +18,6 @@ INSERT INTO saved_stickers (user_id, sticker_id, body, saved_at) VALUES (-1, 'sa
 -- A vault from before v0.1.2, which the cleanup has to seal.
 UPDATE users SET vault = 'old-vault' WHERE handle = 'mod_demo';
 INSERT INTO login_log (day, who, kind, n) VALUES (1, 'test', 'test', 1), (unixepoch() / 86400, 'test', 'test', 1);
+-- Uploads: one nobody used, one that's waiting, and one in a post.
+INSERT INTO uploads (id, user_id, kind, size, state, created_at) VALUES
+  ('forgotten.jpg', -1, 0, 100, 0, 1), ('waiting.jpg', -1, 0, 10, 0, unixepoch()), ('used.jpg', -1, 0, 1, 1, 1);

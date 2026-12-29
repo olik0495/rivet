@@ -2,6 +2,7 @@
 use crate::{
     db::{Db, V},
     error::{ApiError, Res},
+    storage::Storage,
 };
 use chacha20poly1305::{
     XChaCha20Poly1305,
@@ -188,11 +189,12 @@ pub struct Viewer {
     pub show_online: bool,
     pub show_following: bool,
     pub picture: Option<i64>,
+    pub storage: Storage,
     code: RefCell<Option<(i64, String)>>,
 }
 
 impl Viewer {
-    async fn load(db: &Db, public_key: &str) -> Res<Self> {
+    async fn load(env: &Env, db: &Db, public_key: &str) -> Res<Self> {
         let row: Option<UserRow> = db
             .first(
                 "SELECT id, handle, is_admin, status, vault IS NOT NULL AS has_password, show_online, \
@@ -211,12 +213,13 @@ impl Viewer {
             show_online: row.show_online == 1,
             show_following: row.show_following == 1,
             picture: row.picture,
+            storage: Storage::new(env),
             code: RefCell::new(None),
         })
     }
 
-    pub async fn from_request(db: &Db, incoming: &Incoming, signed: Signed) -> Res<Self> {
-        let viewer = Self::load(db, &signed.public_key).await?;
+    pub async fn from_request(env: &Env, db: &Db, incoming: &Incoming, signed: Signed) -> Res<Self> {
+        let viewer = Self::load(env, db, &signed.public_key).await?;
         if incoming.method != "GET" {
             let leaving = incoming.method == "DELETE" && incoming.path == "v1/me";
             if viewer.suspended && !leaving {
@@ -243,6 +246,13 @@ impl Viewer {
         ];
         all.extend(changes);
         Ok(db.batch(all).await?.split_off(2))
+    }
+
+    /// A name nobody can predict, different for every request and every `n`.
+    pub fn unguessable(&self, env: &Env, n: usize) -> Res<String> {
+        let code = self.code.borrow();
+        let (ts, nonce) = code.as_ref().ok_or_else(|| ApiError::internal("a name without a single-use code"))?;
+        fingerprint(env, "upload", &format!("{}\n{ts}\n{nonce}\n{n}", self.id))
     }
 
     /// True when a change was requested but nothing was committed.
@@ -325,7 +335,7 @@ pub async fn login(env: &Env, db: &Db, host: &str, login: &rivet_types::api::Log
         return Err(bad());
     }
     check(&login.public_key, &signing::login_message(host, &login.challenge), &login.signature)?;
-    let viewer = Viewer::load(db, &login.public_key).await?;
+    let viewer = Viewer::load(env, db, &login.public_key).await?;
     viewer.code.replace(Some((expires_ms / 1000, signing::encode(&tag))));
     viewer.commit(db, vec![]).await?;
     Ok(viewer)

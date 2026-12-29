@@ -71,11 +71,17 @@ const COLOURS = [["#ff7a4d", "#d3203f"], ["#ffb347", "#e0530f"], ["#36cf9b", "#0
   ["#ff7db8", "#b01760"], ["#27c4e6", "#0a4f8a"], ["#a7b0c0", "#414857"], ["#c9d94a", "#4f7d14"], ["#e783ff", "#6f18b8"]] as const;
 let drawn = 0;
 
-/** Everyone gets their own colours, worked out from their handle. */
-function paint(handle: string): { id: string; fill: SVGElement } {
+function mix(handle: string): number {
   let hash = 2166136261;
   for (const c of handle) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619) >>> 0;
-  const [from, to] = COLOURS[hash % COLOURS.length]!;
+  return hash;
+}
+/** Everyone gets their own colours, worked out from their handle. */
+export const colours = (handle: string) => COLOURS[mix(handle) % COLOURS.length]!;
+
+function paint(handle: string): { id: string; fill: SVGElement } {
+  const hash = mix(handle);
+  const [from, to] = colours(handle);
   const id = `paint-${++drawn}`;
   const turn = (hash >>> 8) % 360;
   return { id, fill: svg("linearGradient", { id, gradientTransform: `rotate(${turn} .5 .5)` }, svg("stop", { offset: 0, "stop-color": from }), svg("stop", { offset: 1, "stop-color": to })) };
@@ -106,14 +112,6 @@ export function avatar(user: Pick<User, "handle" | "picture">): SVGElement {
 /** Draws someone's face again wherever it's on screen. */
 export function redraw(user: User): void {
   document.querySelectorAll(`.avatar[data-user="${user.handle}"]`).forEach((el) => el.replaceWith(avatar(user)));
-}
-
-/** The wide picture behind a profile, in the same colours. */
-export function banner(user: Pick<User, "handle">): SVGElement {
-  const { id, fill } = paint(user.handle);
-  return svg("svg", { viewBox: "0 0 600 132", class: "banner", preserveAspectRatio: "xMidYMid slice", "aria-hidden": "true" }, fill,
-    svg("rect", { width: 600, height: 132, fill: `url(#${id})`, opacity: .55 }),
-    ...[0, 1, 2, 3].map((i) => svg("circle", { cx: 430, cy: 150, r: 70 + i * 62, fill: "none", stroke: "#fff", "stroke-opacity": .16 - i * .03, "stroke-width": 30 })));
 }
 
 export const plural = (n: number, one: string, many = one + "s") => `${number(n)} ${n === 1 ? one : many}`;

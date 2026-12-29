@@ -1,6 +1,6 @@
 //! Everything the interface may ask the server for. The web side names an
 //! operation; only this file decides which address that becomes.
-use rivet_types::api::{AdminAction, EditProfile, NewPost, NewReport, ResolveReport, Seen, Switch};
+use rivet_types::api::{AdminAction, EditProfile, NewBanner, NewPost, NewReport, ResolveReport, Seen, Switch};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -91,8 +91,15 @@ pub enum Write {
         on: bool,
     },
     RemovePicture,
+    BannerLook {
+        look: u8,
+    },
+    RemoveBanner,
     /// For moderators.
     RemovePictureOf {
+        handle: String,
+    },
+    RemoveBannerOf {
         handle: String,
     },
 }
@@ -179,6 +186,11 @@ impl Write {
                 ("PUT", "/v1/me/following".into(), Some(serde_json::to_value(Switch { on: *on })?))
             }
             Write::RemovePicture => ("DELETE", "/v1/me/picture".into(), None),
+            Write::BannerLook { look } => {
+                ("PUT", "/v1/me/banner".into(), Some(serde_json::to_value(NewBanner::Look(*look))?))
+            }
+            Write::RemoveBanner => ("DELETE", "/v1/me/banner".into(), None),
+            Write::RemoveBannerOf { handle } => ("DELETE", format!("/v1/admin/users/{}/banner", seg(handle)), None),
             Write::RemovePictureOf { handle } => ("DELETE", format!("/v1/admin/users/{}/picture", seg(handle)), None),
             Write::Suspend { handle, on } => (toggle(*on), format!("/v1/admin/users/{}/suspended", seg(handle)), None),
         })

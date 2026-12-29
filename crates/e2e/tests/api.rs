@@ -1,7 +1,7 @@
 //! Runs against a real Worker with a real local D1 database.
 #![allow(clippy::unwrap_used)]
-use rivet_client::{ApiClient, Keypair, Live, Reply, chat, sticker::Sticker};
-use rivet_types::{api::*, sticker};
+use rivet_client::{ApiClient, Keypair, Live, Reply, chat, sticker::Sticker, upload::File};
+use rivet_types::{api::*, sticker, upload::FileKind};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -1055,6 +1055,201 @@ async fn a_closed_phone_can_ask_for_news() {
     assert_eq!(ask(&newest).await.status, 401);
 }
 
+/// A file that only has the right beginning, different for every `n`.
+fn sample(kind: FileKind, n: u8, size: usize) -> File {
+    let mut data = match kind {
+        FileKind::Video => b"\0\0\0\x10ftypisom0000".to_vec(),
+        _ => vec![0xFF, 0xD8, 0xFF, 0xE0],
+    };
+    if kind == FileKind::Video {
+        data.extend(((size - 16) as u32).to_be_bytes());
+        data.extend(b"mdat");
+    }
+    data.resize(size, n);
+    File::new(kind, data).unwrap()
+}
+
+async fn fetch(url: &str) -> (u16, Vec<u8>) {
+    let answer = rivet_client::http_builder().build().unwrap().get(url).send().await.unwrap();
+    (answer.status().as_u16(), answer.bytes().await.unwrap().to_vec())
+}
+
+/// Deleting files happens just after the answer.
+async fn wait_until_gone(url: &str) {
+    for _ in 0..50 {
+        if fetch(url).await.0 == 404 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("still there: {url}");
+}
+
+impl User {
+    async fn upload(&self, files: &[File]) -> Vec<String> {
+        self.api.upload(&self.key, files, |_| true).await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn photos_can_be_posted_and_go_with_the_post() {
+    let (ada, bob) = (user("ada").await, user("bob").await);
+    let ids = ada.upload(&[sample(FileKind::Photo, 1, 5000), sample(FileKind::Photo, 2, 70_000)]).await;
+    let photos = json!([{ "id": ids[0], "width": 40, "height": 30 }, { "id": ids[1], "width": 30, "height": 40 }]);
+    // A stranger can't use them, and neither can a post that names one twice.
+    let theirs = json!({ "photos": photos });
+    assert_eq!(bob.fails("POST", "/v1/posts", Some(theirs.clone())).await, "upload_missing");
+    let twice = json!({ "photos": [photos[0], photos[0]] });
+    assert_eq!(ada.fails("POST", "/v1/posts", Some(twice)).await, "upload_missing");
+    let as_video = json!({ "video": { "id": ids[0] } });
+    assert_eq!(ada.fails("POST", "/v1/posts", Some(as_video)).await, "upload_missing");
+
+    let post = ada.send::<FeedItem>("POST", "/v1/posts", theirs.clone()).await.post.unwrap();
+    assert_eq!((post.photos.len(), post.photos[1].width, post.photos[1].height), (2, 30, 40));
+    assert!(post.media.is_none());
+    assert_eq!(ada.fails("POST", "/v1/posts", Some(theirs)).await, "upload_missing", "a file is used once");
+
+    let seen = bob.view(post.id).await.unwrap();
+    assert_eq!(seen.photos[0].url, post.photos[0].url, "links stay the same, so apps can keep the file");
+    let (status, data) = fetch(&seen.photos[1].url).await;
+    assert_eq!((status, data.len()), (200, 70_000));
+    // The link opens this one file and nothing else.
+    assert_eq!(fetch(&seen.photos[0].url.replace(&ids[0], &ids[1])).await.0, 403);
+    assert_eq!(fetch(seen.photos[0].url.split('?').next().unwrap()).await.0, 403);
+
+    // Photos also go in replies, and inside quotes of the post.
+    let id = ada.upload(&[sample(FileKind::Photo, 3, 900)]).await.remove(0);
+    let reply = json!({ "reply_to": post.id, "photos": [{ "id": id, "width": 5, "height": 5 }] });
+    assert_eq!(ada.send::<FeedItem>("POST", "/v1/posts", reply).await.post.unwrap().photos.len(), 1);
+    let quote: FeedItem = bob.send("POST", "/v1/posts", json!({ "body": "look", "quote_of": post.id })).await;
+    assert_eq!(quote.post.unwrap().quoted.unwrap().post.unwrap().photos.len(), 2);
+
+    let _: Done = bob.send("POST", "/v1/reports", json!({ "post_id": post.id, "reason": "spam" })).await;
+    let open: Page<Report> = moderator().get("/v1/admin/reports").await;
+    assert_eq!(open.items.iter().find(|r| r.post_id == Some(post.id)).unwrap().post_photos.len(), 2);
+
+    let _: Done = ada.act("DELETE", &format!("/v1/posts/{}", post.id)).await;
+    for photo in &seen.photos {
+        wait_until_gone(&photo.url).await;
+    }
+}
+
+#[tokio::test]
+async fn videos_can_be_posted_as_clips() {
+    let ada = user("ada").await;
+    let ids = ada.upload(&[sample(FileKind::Video, 1, 300_000), sample(FileKind::Cover, 2, 4000)]).await;
+    let both = json!({ "video": { "id": ids[0] }, "media_url": "https://example.org/a.mp4" });
+    assert_eq!(ada.fails("POST", "/v1/posts", Some(both)).await, "invalid");
+    let new = json!({ "body": "my clip", "video": { "id": ids[0], "cover": ids[1] } });
+    let post = ada.send::<FeedItem>("POST", "/v1/posts", new).await.post.unwrap();
+    let media = post.media.unwrap();
+    assert_eq!(fetch(&media.url).await.1.len(), 300_000);
+    assert_eq!(fetch(media.poster.as_ref().unwrap()).await.1.len(), 4000);
+    let clips: Page<FeedItem> = ada.get(&format!("/v1/users/{}/posts?tab=clips", ada.handle)).await;
+    assert_eq!(clips.items.len(), 1);
+    // Everything goes with the account.
+    let _: Done = ada.send("DELETE", "/v1/me", json!({ "confirm_handle": ada.handle })).await;
+    wait_until_gone(&media.url).await;
+    wait_until_gone(media.poster.as_ref().unwrap()).await;
+}
+
+#[tokio::test]
+async fn uploads_are_checked() {
+    let ada = user("ada").await;
+    let good = sample(FileKind::Photo, 1, 5000).describe();
+    let ask = |change: Value| {
+        let mut file = serde_json::to_value(&good).unwrap();
+        file.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        json!({ "files": [file] })
+    };
+    for bad in [
+        json!({ "size": 0 }),
+        json!({ "size": -5 }),
+        json!({ "size": 3_000_001 }),
+        json!({ "kind": "video" }),
+        json!({ "format": "mp4" }),
+        json!({ "format": "svg" }),
+        json!({ "sha256": "../../x" }),
+        json!({ "sha256": "é".repeat(32) }),
+        json!({ "kind": "video", "format": "mp4", "size": 60_000_001 }),
+    ] {
+        assert_eq!(ada.fails("POST", "/v1/uploads", Some(ask(bad.clone()))).await, "invalid", "{bad}");
+    }
+    let many = json!({ "files": vec![&good; 5] });
+    assert_eq!(ada.fails("POST", "/v1/uploads", Some(many)).await, "invalid");
+    assert_eq!(ada.fails("POST", "/v1/uploads", Some(json!({ "files": [] }))).await, "invalid");
+
+    // The permission is for exactly this content.
+    let permits: Uploads = ada.send("POST", "/v1/uploads", ask(json!({}))).await;
+    let permit = &permits.files[0];
+    assert!(ada.api.put(permit, vec![7; 5000].into(), |_| true).await.is_err());
+    let post = json!({ "photos": [{ "id": permit.id, "width": 5, "height": 5 }] });
+    assert_eq!(ada.fails("POST", "/v1/posts", Some(post)).await, "upload_missing");
+
+    // Something else that was announced as a photo is refused when it's used.
+    let page = b"<html><script>alert(1)</script></html>".to_vec();
+    let sha256 = {
+        let mut hash = String::new();
+        for b in rivet_types::signing::sha256(&page) {
+            hash += &format!("{b:02x}");
+        }
+        hash
+    };
+    let permits: Uploads = ada.send("POST", "/v1/uploads", ask(json!({ "size": page.len(), "sha256": sha256 }))).await;
+    ada.api.put(&permits.files[0], page.into(), |_| true).await.unwrap();
+    let post = json!({ "photos": [{ "id": permits.files[0].id, "width": 5, "height": 5 }] });
+    assert_eq!(ada.fails("POST", "/v1/posts", Some(post)).await, "invalid");
+
+    // Nobody can write down an upload as if it were a link.
+    let forged = json!({ "media_url": format!("upload:{}", permit.id) });
+    assert_eq!(ada.fails("POST", "/v1/posts", Some(forged)).await, "invalid");
+}
+
+#[tokio::test]
+async fn uploading_has_a_daily_limit() {
+    let ada = user("ada").await;
+    let mut file = serde_json::to_value(sample(FileKind::Video, 1, 100).describe()).unwrap();
+    file["size"] = json!(60_000_000);
+    for _ in 0..2 {
+        let _: Uploads = ada.send("POST", "/v1/uploads", json!({ "files": vec![&file; 4] })).await;
+    }
+    assert_eq!(ada.fails("POST", "/v1/uploads", Some(json!({ "files": [file] }))).await, "uploads_limited");
+    let bob = user("bob").await;
+    let _: Uploads = bob.send("POST", "/v1/uploads", json!({ "files": [file] })).await;
+}
+
+#[tokio::test]
+async fn banners_can_be_changed() {
+    let (ada, bob) = (user("ada").await, user("bob").await);
+    let path = format!("/v1/users/{}", ada.handle);
+    assert_eq!(bob.get::<Profile>(&path).await.banner, None);
+    let _: Done = ada.send("PUT", "/v1/me/banner", json!({ "look": 3 })).await;
+    assert_eq!(bob.get::<Profile>(&path).await.banner, Some(Banner::Look(3)));
+    assert_eq!(ada.fails("PUT", "/v1/me/banner", Some(json!({ "look": BANNER_LOOKS }))).await, "invalid");
+
+    let photo = ada.upload(&[sample(FileKind::Photo, 1, 5000)]).await.remove(0);
+    assert_eq!(ada.fails("PUT", "/v1/me/banner", Some(json!({ "upload": photo }))).await, "upload_missing");
+    let mut old = String::new();
+    for n in 0..2 {
+        let id = ada.upload(&[sample(FileKind::Banner, n, 5000)]).await.remove(0);
+        let _: Done = ada.send("PUT", "/v1/me/banner", json!({ "upload": id })).await;
+        let Some(Banner::Url(url)) = bob.get::<Profile>(&path).await.banner else { panic!("no picture") };
+        assert_eq!(fetch(&url).await.0, 200);
+        if n == 1 {
+            wait_until_gone(&old).await;
+        }
+        old = url;
+    }
+    // A blocked person doesn't see it, and a moderator can take it away.
+    let _: Toggled = ada.act("PUT", &format!("/v1/users/{}/block", bob.handle)).await;
+    assert_eq!(bob.get::<Profile>(&path).await.banner, None);
+    let away = format!("/v1/admin/users/{}/banner", ada.handle);
+    assert_eq!(bob.fails("DELETE", &away, None).await, "forbidden");
+    let _: Done = moderator().act("DELETE", &away).await;
+    assert_eq!(ada.get::<Profile>(&path).await.banner, None);
+    wait_until_gone(&old).await;
+}
+
 /// Guards the free tier: these ceilings only move on purpose.
 #[tokio::test]
 async fn costs_stay_within_budget() {
@@ -1093,6 +1288,16 @@ async fn costs_stay_within_budget() {
     let face = json!({ "jpeg": rivet_types::picture::encode(&rivet_types::picture::sample(1)) });
     report.push(("new picture", cost(&ada.raw("PUT", "/v1/me/picture", Some(face)).await), 60, 6));
     let face = ada.get::<Me>("/v1/me").await.picture.unwrap();
+    let photos: Vec<File> = (1..=4).map(|n| sample(FileKind::Photo, n, 2000)).collect();
+    let new = json!({ "files": photos.iter().map(File::describe).collect::<Vec<_>>() });
+    report.push(("permit 4 photos", cost(&ada.raw("POST", "/v1/uploads", Some(new)).await), 60, 25));
+    let ids = ada.upload(&photos).await;
+    let new =
+        json!({ "photos": ids.iter().map(|id| json!({ "id": id, "width": 4, "height": 3 })).collect::<Vec<_>>() });
+    let posted = ada.raw("POST", "/v1/posts", Some(new)).await;
+    let id = posted.parse::<FeedItem>().unwrap().item_id;
+    report.push(("post 4 photos", cost(&posted), 100, 25));
+    report.push(("delete 4 photos", cost(&ada.raw("DELETE", &format!("/v1/posts/{id}"), None).await), 60, 25));
     report.push(("picture", cost(&bob.raw("GET", &format!("/v1/pictures/{face}"), None).await), 10, 0));
     for (name, (read, written), max_read, max_written) in &report {
         println!("COST {name}: {read} rows read, {written} rows written");
