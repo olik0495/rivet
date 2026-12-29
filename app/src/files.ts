@@ -65,6 +65,18 @@ export async function preparePhoto(file: File): Promise<Picture> {
   return pack(canvas);
 }
 
+/** Mediabunny always asks for H.264's "High" profile, which some phones can't
+ * make. They all make "Main", so they get asked for that instead. */
+async function askForMain(width: number, height: number): Promise<void> {
+  const can = async (codec: string) => !!(await VideoEncoder.isConfigSupported({ codec, width, height, bitrate: 2_500_000, framerate: 30 }).catch(() => null))?.supported;
+  if (await can("avc1.640028") || !(await can("avc1.4d0028"))) return;
+  const main = (config: VideoEncoderConfig) => ({ ...config, codec: config.codec.replace(/^avc1\.64../, "avc1.4d00") });
+  globalThis.VideoEncoder = class extends VideoEncoder {
+    static override isConfigSupported(config: VideoEncoderConfig) { return super.isConfigSupported(main(config)); }
+    override configure(config: VideoEncoderConfig) { super.configure(main(config)); }
+  };
+}
+
 /** Converts a video, unless it's fine already. Gives null when this device can't. */
 async function convert(file: File, hear: (part: number) => void, stop: AbortSignal): Promise<Blob | null> {
   const { ALL_FORMATS, BlobSource, BufferTarget, Conversion, Input, Mp4OutputFormat, Output, Quality, canEncodeAudio } = await import("mediabunny");
@@ -81,6 +93,7 @@ async function convert(file: File, hear: (part: number) => void, stop: AbortSign
     const bitrate = Math.min(2_500_000, Math.floor((MAX_VIDEO * .85 * 8) / Math.max(1, seconds)) - 128_000);
     const fine = (await track.getCodec()) === "avc" && shrink === 1 && rate < 31 && (file.size * 8) / Math.max(1, seconds) < bitrate * 1.4;
     const even = (n: number) => Math.max(2, Math.round((n * shrink) / 2) * 2);
+    if (!fine) await askForMain(even(width), even(height));
     const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() });
     const conversion = await Conversion.init({
       input, output, tracks: "primary", tags: {}, showWarnings: false,

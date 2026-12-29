@@ -23,7 +23,9 @@ export interface Report {
   subject_suspended: boolean; post_id: number | null; post_body: string | null; post_media: string | null; post_photos?: Photo[];
 }
 /** `text` is null when it can't be read. Messages on their way have ids below zero. */
-export interface ChatMessage { id: number; mine: boolean; text: string | null; /** The reference of a sticker. */ sticker?: string | null; created_at: number }
+/** The message that another one answers. */
+export interface Quoted { id: number; mine: boolean; text: string | null; sticker?: string | null; /** It was taken back. */ gone?: boolean }
+export interface ChatMessage { id: number; mine: boolean; text: string | null; /** The reference of a sticker. */ sticker?: string | null; created_at: number; reply?: Quoted | null }
 /** Days in a row on which both wrote. Without `today` it goes out at midnight. */
 export interface Streak { days: number; today: boolean }
 export interface Chat { user: User; can_chat: boolean; unread: number; last: ChatMessage | null; streak?: Streak }

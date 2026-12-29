@@ -8,7 +8,7 @@ use crate::{
     hub::Live,
     users::{SHOWN_NAME, SHOWN_PICTURE},
 };
-use rivet_types::api::{Chat, Conversation, Message, NewMessage, PAGE_SIZE, Page, Streak, UserSummary};
+use rivet_types::api::{Chat, Conversation, Message, NewMessage, PAGE_SIZE, Page, Quoted, Streak, UserSummary};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use worker::Env;
@@ -58,10 +58,14 @@ struct Row {
     sender: String,
     body: String,
     created_at: i64,
+    reply_to: Option<i64>,
+    quoted_from: Option<String>,
+    quoted_body: Option<String>,
 }
 
 fn message(row: Row) -> Message {
-    Message { id: row.id, from: row.sender, body: row.body, created_at: row.created_at }
+    let reply = row.reply_to.map(|id| Quoted { id, from: row.quoted_from, body: row.quoted_body });
+    Message { id: row.id, from: row.sender, body: row.body, created_at: row.created_at, reply }
 }
 
 /// A saved streak is over when its last day was before yesterday.
@@ -106,7 +110,7 @@ pub async fn list(env: &Env, db: &Db, me: &Viewer) -> Res<Page<Chat>> {
         .map(|r| {
             let from = if r.sender_id == Some(me.id) { me.handle.clone() } else { r.handle.clone() };
             let last = match (r.id, r.body, r.created_at) {
-                (Some(id), Some(body), Some(created_at)) => Some(Message { id, from, body, created_at }),
+                (Some(id), Some(body), Some(created_at)) => Some(Message { id, from, body, created_at, reply: None }),
                 _ => None,
             };
             Chat {
@@ -170,7 +174,11 @@ pub async fn friend_list(db: &Db, me: &Viewer, cursor: Option<i64>) -> Res<Page<
 pub async fn open(db: &Db, me: &Viewer, handle: &str, cursor: Option<i64>) -> Res<Conversation> {
     let peer = peer(db, me, handle).await?;
     let sql = format!(
-        "SELECT m.id, s.handle AS sender, m.body, m.created_at FROM messages m JOIN users s ON s.id = m.sender_id \
+        "SELECT m.id, s.handle AS sender, m.body, m.created_at, m.reply_to, \
+         CASE q.sender_id WHEN m.sender_id THEN s.handle ELSE \
+           (SELECT handle FROM users WHERE id = q.sender_id) END AS quoted_from, q.body AS quoted_body \
+         FROM messages m JOIN users s ON s.id = m.sender_id \
+         LEFT JOIN messages q ON q.id = m.reply_to AND q.low_id = m.low_id AND q.high_id = m.high_id \
          WHERE m.low_id = ?1 AND m.high_id = ?2 AND m.id < ?3 ORDER BY m.id DESC LIMIT {}",
         MESSAGES + 1
     );
@@ -214,11 +222,20 @@ pub async fn send(env: &Env, db: &Db, me: &Viewer, handle: &str, new: NewMessage
     // Checked again inside the write, in case one of them just unfollowed.
     let insert = db.stmt(
         &format!(
-            "INSERT INTO messages (low_id, high_id, sender_id, body, created_at, sticker_id) \
-             SELECT MIN(?1, ?2), MAX(?1, ?2), ?1, ?3, ?4, ?5 WHERE {} RETURNING id",
+            "INSERT INTO messages (low_id, high_id, sender_id, body, created_at, sticker_id, reply_to) \
+             SELECT MIN(?1, ?2), MAX(?1, ?2), ?1, ?3, ?4, ?5, \
+               (SELECT id FROM messages WHERE id = ?6 AND low_id = MIN(?1, ?2) AND high_id = MAX(?1, ?2)) \
+             WHERE {} RETURNING id",
             friends("?2")
         ),
-        &[V::I(me.id), V::I(peer.id), V::S(&new.body), V::I(created_at), V::O(new.sticker.as_deref())],
+        &[
+            V::I(me.id),
+            V::I(peer.id),
+            V::S(&new.body),
+            V::I(created_at),
+            V::O(new.sticker.as_deref()),
+            V::I(new.reply_to.unwrap_or(0)),
+        ],
     )?;
     let own = db.stmt("SELECT display_name, public_key FROM users WHERE id = ?1", &[V::I(me.id)])?;
     // Read after the insert, so it already counts this message.
@@ -226,7 +243,14 @@ pub async fn send(env: &Env, db: &Db, me: &Viewer, handle: &str, new: NewMessage
         "SELECT streak, streak_day FROM chats WHERE user_id = ?1 AND peer_id = ?2",
         &[V::I(me.id), V::I(peer.id)],
     )?;
-    let results = me.commit(db, vec![insert, own, days]).await?;
+    let mut work = vec![insert, own, days];
+    if let Some(id) = new.reply_to {
+        work.push(db.stmt(
+            "SELECT sender_id, body FROM messages WHERE id = ?3 AND low_id = MIN(?1, ?2) AND high_id = MAX(?1, ?2)",
+            &[V::I(me.id), V::I(peer.id), V::I(id)],
+        )?);
+    }
+    let results = me.commit(db, work).await?;
     #[derive(Deserialize)]
     struct Id {
         id: i64,
@@ -244,7 +268,21 @@ pub async fn send(env: &Env, db: &Db, me: &Viewer, handle: &str, new: NewMessage
     let Some(Id { id }) = rows(&results[0])?.into_iter().next() else {
         return Err(ApiError::new(403, "not_friends", "You can only chat with people who follow you back."));
     };
-    let sent = Message { id, from: me.handle.clone(), body: new.body, created_at };
+    #[derive(Deserialize)]
+    struct Original {
+        sender_id: i64,
+        body: String,
+    }
+    let original = match results.get(3) {
+        Some(found) => rows::<Original>(found)?.into_iter().next(),
+        None => None,
+    };
+    let reply = new.reply_to.zip(original).map(|(id, o)| Quoted {
+        id,
+        from: Some(if o.sender_id == me.id { me.handle.clone() } else { peer.handle.clone() }),
+        body: Some(o.body),
+    });
+    let sent = Message { id, from: me.handle.clone(), body: new.body, created_at, reply };
     let days =
         rows::<Days>(&results[2])?.into_iter().next().map(|d| streak(d.streak, d.streak_day)).unwrap_or_default();
     if let Some(own) = rows::<Own>(&results[1])?.into_iter().next() {

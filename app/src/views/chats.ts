@@ -7,7 +7,7 @@ import { arrive, empty, failure, skeleton, staleNote } from "../list";
 import { block } from "../post";
 import { fromPicture, isMine, keep, openSticker, sticker, stickerPanel } from "../stickers";
 import { back, go, type View } from "../router";
-import type { Chat, ChatMessage, Conversation, LiveEvent, Page, User } from "../types";
+import type { Chat, ChatMessage, Conversation, LiveEvent, Page, Quoted, User } from "../types";
 
 /** Listens while a screen is showing, and stops when it isn't. */
 function listening(on: Record<string, (detail: never) => void>, showing?: () => void, gone?: () => void): Pick<View, "enter" | "leave"> {
@@ -99,7 +99,17 @@ export function chat(handle: string): View {
   };
   panel.addEventListener("rivet:close", () => openPanel(false));
   panel.addEventListener("keydown", (e) => { if (e.key === "Escape") { openPanel(false); pick.focus(); } });
-  const form = h("form", { class: "quick talk-box", onsubmit: (e: Event) => { e.preventDefault(); void submit(); } }, pick, text, send, error);
+  // The message you're answering, above the box you type in.
+  let answering: ChatMessage | null = null;
+  const answer = h("div", { class: "answering", hidden: true });
+  const reply = (to: ChatMessage | null) => {
+    answering = to;
+    answer.hidden = !to;
+    if (!to) return;
+    answer.replaceChildren(quote(to), h("button", { class: "round", type: "button", "aria-label": "Don't reply to this message", onclick: () => reply(null) }, icon("close")));
+    text.focus();
+  };
+  const form = h("form", { class: "quick talk-box", onsubmit: (e: Event) => { e.preventDefault(); void submit(); } }, answer, pick, text, send, error);
   const closed = h("p", { class: "talk-closed", hidden: true }, "You can chat again when you follow each other.");
   const node = h("div", { class: "page talk" },
     h("header", { class: "bar" }, h("button", { class: "round", "aria-label": "Back", onclick: back }, icon("back")), who, more), box, form, panel, closed);
@@ -123,8 +133,26 @@ export function chat(handle: string): View {
   const atEnd = () => box.scrollHeight - box.scrollTop - box.clientHeight < 120;
   const toEnd = (smooth = true) => box.scrollTo({ top: box.scrollHeight, behavior: smooth ? "smooth" : "instant" });
 
+  /** A small copy of the message that's being answered. */
+  function quote(to: Quoted): HTMLElement {
+    return h("div", { class: "quote" }, h("b", null, to.gone ? "" : to.mine ? "You" : user.display_name),
+      h("span", null, to.gone ? "Message deleted" : to.sticker ? "Sticker" : to.text ?? "Can't be shown"),
+      to.sticker && !to.gone ? sticker(to.sticker) : null);
+  }
+
+  /** Goes to the message that was answered, if it's still loaded. */
+  function show(id: number): void {
+    const el = drawn.get(id);
+    if (!el) { toast("That message is further up."); return; }
+    el.scrollIntoView({ block: "center", behavior: "smooth" });
+    el.classList.remove("found");
+    requestAnimationFrame(() => el.classList.add("found"));
+    setTimeout(() => el.classList.remove("found"), 1600);
+  }
+
   function options(anchor: HTMLElement, message: ChatMessage): void {
     const items: MenuItem[] = [];
+    if (message.id > 0 && !form.hidden) items.push({ label: "Reply", run: () => reply(message) });
     if (message.text) items.push({ label: "Copy text", run: () => void navigator.clipboard.writeText(message.text!).then(() => toast("Copied."), () => toast("Copying isn't available.")) });
     if (drawn.get(message.id)?.classList.contains("failed")) items.push({ label: "Try again", run: () => { error.textContent = ""; void deliver(message); } });
     if (message.sticker && message.id > 0 && !isMine(message.sticker)) items.push({ label: "Save sticker", run: () => void keep(message.sticker!) });
@@ -137,14 +165,16 @@ export function chat(handle: string): View {
 
   function line(message: ChatMessage): HTMLElement {
     const button = h("button", { class: "round", "aria-label": "Message options", onclick: () => options(button, message) }, icon("more"));
+    const back = h("button", { class: "round", "aria-label": "Reply", title: "Reply", onclick: () => { if (message.id > 0 && !form.hidden) reply(message); } }, icon("reply"));
+    const above = message.reply ? h("button", { class: "quoted", type: "button", "aria-label": "Go to the message this answers", onclick: (e: Event) => { e.stopPropagation(); show(message.reply!.id); } }, quote(message.reply)) : null;
     if (message.sticker) {
       const open = h("button", { class: "bubble sent-sticker", title: fullTime(message.created_at), "aria-label": "Open sticker", onclick: () => openSticker(message.sticker!) }, sticker(message.sticker));
-      return h("div", { class: `msg${message.mine ? " mine" : ""}`, "data-message": message.id }, open, button);
+      return h("div", { class: `msg${message.mine ? " mine" : ""}`, "data-message": message.id }, above ? h("div", { class: "answer" }, above, open) : open, button, back);
     }
-    const bubble = h("div", { class: "bubble", title: fullTime(message.created_at) }, message.text === null ? h("em", null, "This message can't be shown.") : rich(message.text));
+    const bubble = h("div", { class: "bubble", title: fullTime(message.created_at) }, above, message.text === null ? h("em", null, "This message can't be shown.") : rich(message.text));
     // Three emoji or fewer stand on their own.
-    if (message.text && /^(?:\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|\p{Emoji_Modifier})*\s*){1,3}$/u.test(message.text)) bubble.classList.add("big");
-    const el = h("div", { class: `msg${message.mine ? " mine" : ""}`, "data-message": message.id }, bubble, button);
+    if (message.text && !above && /^(?:\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|\p{Emoji_Modifier})*\s*){1,3}$/u.test(message.text)) bubble.classList.add("big");
+    const el = h("div", { class: `msg${message.mine ? " mine" : ""}`, "data-message": message.id }, bubble, button, back);
     bubble.addEventListener("click", (e) => { if (!(e.target as Element).closest("a")) el.classList.toggle("picked"); });
     return el;
   }
@@ -184,6 +214,12 @@ export function chat(handle: string): View {
     messages.splice(at, 1);
     drawn.get(id)!.remove();
     drawn.delete(id);
+    if (answering?.id === id) reply(null);
+    // What was taken back disappears from the answers to it, too.
+    for (const m of messages) if (m.reply?.id === id && !m.reply.gone) {
+      m.reply = { id, mine: m.reply.mine, text: null, gone: true };
+      drawn.get(m.id)?.querySelector(".quoted")?.replaceChildren(quote(m.reply));
+    }
     arrange();
   }
 
@@ -238,7 +274,8 @@ export function chat(handle: string): View {
   }
 
   async function put(content: Pick<ChatMessage, "text" | "sticker">): Promise<void> {
-    const message: ChatMessage = { id: --pending, mine: true, created_at: Date.now() / 1000, ...content };
+    const message: ChatMessage = { id: --pending, mine: true, created_at: Date.now() / 1000, reply: answering, ...content };
+    reply(null);
     add(message);
     await deliver(message);
   }

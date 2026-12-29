@@ -22,8 +22,18 @@ impl Peers {
     }
 }
 
-/// A message is text or a sticker. Both are null when it can't be read.
+/// A message with the one it answers, if any.
 fn shown(key: &Keypair, peer: &str, public_key: &str, message: &Value) -> Value {
+    let mut out = opened(key, peer, public_key, message);
+    if message["reply"].is_object() {
+        out["reply"] = opened(key, peer, public_key, &message["reply"]);
+        out["reply"]["gone"] = json!(message["reply"]["body"].is_null());
+    }
+    out
+}
+
+/// A message is text or a sticker. Both are null when it can't be read.
+fn opened(key: &Keypair, peer: &str, public_key: &str, message: &Value) -> Value {
     let mine = message["from"].as_str() != Some(peer);
     let body = message["body"].as_str().unwrap_or_default();
     let text = chat::open(key, public_key, mine, body);
@@ -85,6 +95,7 @@ pub async fn send_message(
     handle: String,
     text: Option<String>,
     sticker: Option<String>,
+    reply_to: Option<i64>,
 ) -> Res<Value> {
     let key = state.key().await?;
     let handle = rivet_types::validate::handle(&handle).map_err(|m| ClientError::new("invalid", m))?;
@@ -101,9 +112,9 @@ pub async fn send_message(
         Some(reference) => {
             let sticker =
                 Sticker::parse(&reference).ok_or_else(|| ClientError::new("invalid", "That sticker can't be used."))?;
-            NewMessage { body: sticker.seal(&key, &public_key)?, sticker: Some(sticker.id) }
+            NewMessage { body: sticker.seal(&key, &public_key)?, sticker: Some(sticker.id), reply_to }
         }
-        None => NewMessage { body: chat::seal(&key, &public_key, &text.unwrap_or_default())?, sticker: None },
+        None => NewMessage { body: chat::seal(&key, &public_key, &text.unwrap_or_default())?, sticker: None, reply_to },
     };
     let sent: Message = state.api.call(&key, "POST", &path, Some(&new)).await?;
     Ok(shown(&key, &handle, &public_key, &json!(sent)))

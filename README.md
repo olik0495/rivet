@@ -141,6 +141,7 @@ Rivet also needs a system keyring, such as GNOME Keyring or KWallet. It won't st
 - Profile pictures and stickers are kept in the database, at most 48 and 64 KB each. The free plan allows 500 MB per database, so one account can make 60 stickers a day and 400 in total.
 - Stickers don't move, also not the ones from a phone's keyboard. "Read" can't be turned off.
 - Rivet finds the subject of a picture on the device itself, with a small network. It's good at people, animals and things in front of a calm background; the rest can be touched up or drawn by hand.
+- An answer in a chat tells the server which message it answers, but not what either of them says.
 - A streak counts days on which you both wrote. Its days change at midnight UTC, for everyone at the same moment, so in the Netherlands that's 1 or 2 at night.
 - Hiding whom you follow hides the list and your name in other people's lists of followers. The numbers stay visible.
 - Chat and the green dots use one Durable Object (`backend/src/hub.rs`). The free plan allows it 100,000 requests a day. When it's unavailable, messages are still saved and show up on the next visit to Chats.

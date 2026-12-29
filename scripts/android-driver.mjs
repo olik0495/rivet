@@ -80,8 +80,13 @@ export class Phone extends App {
 
   /** Taps something in a system window, such as the file picker. */
   async tapSystem(match, what) {
+    let last;
     for (let i = 0; i < 20; i++) {
       const node = this.nodes().find(match);
+      // These windows slide in, so wait until it stands still.
+      const still = node && last?.x === node.x && last.y === node.y;
+      last = node;
+      if (node && !still) { await sleep(400); continue; }
       if (node) { this.shell(`input tap ${Math.round(node.x)} ${Math.round(node.y)}`); await sleep(700); return; }
       await sleep(500);
     }

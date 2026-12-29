@@ -74,6 +74,17 @@ pub struct Message {
     pub from: String,
     pub body: String,
     pub created_at: i64,
+    /// The message this one answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<Quoted>,
+}
+
+/// Without `from` and `body` when the message was taken back.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Quoted {
+    pub id: i64,
+    pub from: Option<String>,
+    pub body: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,6 +94,9 @@ pub struct NewMessage {
     /// The id of the sticker in this message, so that the server keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sticker: Option<String>,
+    /// The id of a message in the same chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<i64>,
 }
 
 /// A new sticker.
