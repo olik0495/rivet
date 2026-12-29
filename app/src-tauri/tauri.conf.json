@@ -44,6 +44,8 @@
       "rpm",
       "appimage"
     ],
+    "publisher": "olik0495",
+    "homepage": "https://olik0495.github.io/rivet/",
     "category": "SocialNetworking",
     "shortDescription": "Short posts and vertical clips",
     "longDescription": "Rivet is a small, open microblog with a vertical clips feed.",
@@ -55,6 +57,14 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "windows": {
+      "nsis": {
+        "template": "windows/installer.nsi",
+        "customLanguageFiles": { "English": "windows/English.nsh" },
+        "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico"
+      }
+    },
     "linux": {
       "deb": {
         "recommends": [
