@@ -125,5 +125,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: node scripts/fix-latest.mjs "$TAG"
       - run: node scripts/check-assets.mjs "$TAG" ${{ needs.prepare.outputs.android == 'true' && '--android' || '' }}
       - run: gh release edit "$TAG" --draft=false --latest
