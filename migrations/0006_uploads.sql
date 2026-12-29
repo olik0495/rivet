@@ -6,10 +6,10 @@ CREATE TABLE uploads (
   user_id    INTEGER NOT NULL,
   kind       INTEGER NOT NULL, -- 0 photo, 1 video, 2 cover of a video, 3 banner of a profile
   size       INTEGER NOT NULL,
-  state      INTEGER NOT NULL DEFAULT 0, -- 0 waiting to be used, 1 in use, 2 to be deleted
+  state      INTEGER NOT NULL DEFAULT 0, -- 0 waiting to be used, 1 in use, 2 to be deleted, 3 deleted but checked again later
   created_at INTEGER NOT NULL
 ) WITHOUT ROWID;
-CREATE INDEX uploads_open ON uploads (created_at) WHERE state <> 1;
+CREATE INDEX uploads_open ON uploads (state, user_id, created_at, size) WHERE state <> 1;
 
 -- Up to four photos of a post: [{"id", "width", "height"}].
 ALTER TABLE posts ADD COLUMN photos TEXT;
@@ -26,7 +26,10 @@ CREATE TABLE storage_use (
 INSERT INTO limits (name, value) VALUES
   ('storage_total', 9000000000),
   ('storage_user', 2000000000),
-  ('storage_user_day', 500000000);
+  ('storage_user_day', 500000000),
+  -- Announced but not used yet, so that nobody can reserve everything.
+  ('uploads_waiting', 24),
+  ('uploads_waiting_bytes', 200000000);
 
 CREATE TRIGGER uploads_add AFTER INSERT ON uploads BEGIN
   INSERT INTO storage_use (user_id, bytes, day, day_bytes)
@@ -39,6 +42,10 @@ CREATE TRIGGER uploads_add AFTER INSERT ON uploads BEGIN
     (SELECT bytes FROM storage_use WHERE user_id = NEW.user_id) > (SELECT value FROM limits WHERE name = 'storage_user');
   SELECT RAISE(ABORT, 'rivet:uploads_limited') WHERE
     (SELECT day_bytes FROM storage_use WHERE user_id = NEW.user_id) > (SELECT value FROM limits WHERE name = 'storage_user_day');
+  SELECT RAISE(ABORT, 'rivet:uploads_waiting') FROM
+    (SELECT COUNT(*) AS files, SUM(size) AS bytes FROM uploads WHERE state <> 1 AND state = 0 AND user_id = NEW.user_id)
+    WHERE files > (SELECT value FROM limits WHERE name = 'uploads_waiting')
+      OR bytes > (SELECT value FROM limits WHERE name = 'uploads_waiting_bytes');
 END;
 CREATE TRIGGER uploads_remove AFTER DELETE ON uploads BEGIN
   UPDATE storage_use SET bytes = bytes - OLD.size WHERE user_id IN (0, OLD.user_id);

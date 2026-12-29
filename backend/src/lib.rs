@@ -73,7 +73,7 @@ async fn cleanup(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     let cleaned = match env.d1("DB") {
         Ok(d1) => {
             let db = Db::new(d1);
-            // Each file takes two requests, and one run may make fifty.
+            // `Storage` stops in time; the rest is done an hour later.
             let swept = uploads::sweep(&env, &db, 20).await.is_ok();
             if event.cron() == HOURLY {
                 return;

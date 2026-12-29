@@ -17,6 +17,9 @@ use worker::{D1PreparedStatement, Env};
 /// little later.
 const KEEP_WAITING: i64 = 2 * 3600;
 const SWEEP_AFTER: i64 = 3 * 3600;
+/// A permit works for 15 minutes, and as often as someone likes. A file that's
+/// deleted sooner could come back, so it's checked once more later.
+const PERMIT_OVER: i64 = 20 * 60;
 
 fn number(kind: FileKind) -> i64 {
     match kind {
@@ -94,6 +97,7 @@ pub async fn sweep(env: &Env, db: &Db, limit: usize) -> Res<()> {
     #[derive(Deserialize)]
     struct Row {
         id: String,
+        created_at: i64,
     }
     let storage = Storage::new(env);
     if !storage.is_on() {
@@ -101,8 +105,12 @@ pub async fn sweep(env: &Env, db: &Db, limit: usize) -> Res<()> {
     }
     let old: Vec<Row> = db
         .all(
-            "SELECT id FROM uploads INDEXED BY uploads_open \
-             WHERE state <> 1 AND (state = 2 OR created_at < ?1) ORDER BY created_at LIMIT ?2",
+            // What people deleted comes first, however much else is waiting.
+            "SELECT * FROM (SELECT id, created_at FROM uploads INDEXED BY uploads_open \
+               WHERE state <> 1 AND state = 2 LIMIT ?2) \
+             UNION ALL SELECT * FROM (SELECT id, created_at FROM uploads INDEXED BY uploads_open \
+               WHERE state <> 1 AND state IN (0, 3) AND created_at < ?1 LIMIT ?2) \
+             LIMIT ?2",
             &[V::I(now() - SWEEP_AFTER), V::I(limit as i64)],
         )
         .await?;
@@ -110,7 +118,12 @@ pub async fn sweep(env: &Env, db: &Db, limit: usize) -> Res<()> {
     let mut changes = Vec::new();
     for (row, result) in old.iter().zip(&gone) {
         if result.is_ok() {
-            changes.push(db.stmt("DELETE FROM uploads WHERE id = ?1 AND state <> 1", &[V::S(&row.id)])?);
+            let change = if row.created_at < now() - PERMIT_OVER {
+                "DELETE FROM uploads WHERE id = ?1 AND state <> 1"
+            } else {
+                "UPDATE uploads SET state = 3 WHERE id = ?1 AND state = 2"
+            };
+            changes.push(db.stmt(change, &[V::S(&row.id)])?);
         }
     }
     if !changes.is_empty() {

@@ -66,6 +66,12 @@ impl From<worker::Error> for ApiError {
                 "storage_full",
                 "You've used all your storage. Delete some posts with videos or photos first.",
             )
+        } else if has("rivet:uploads_waiting") {
+            Self::new(
+                429,
+                "uploads_waiting",
+                "Too many of your uploads didn't finish. Please try again in a few hours.",
+            )
         } else if has("rivet:uploads_limited") {
             Self::new(429, "uploads_limited", "You've uploaded a lot today. Please try again tomorrow.")
         } else if has("rivet:upload_used") {
@@ -95,6 +101,7 @@ mod tests {
             ("D1_ERROR: rivet:login_limited: SQLITE_CONSTRAINT", "login_limited"),
             ("D1_ERROR: rivet:own_storage_full: SQLITE_CONSTRAINT", "storage_full"),
             ("D1_ERROR: rivet:uploads_limited: SQLITE_CONSTRAINT", "uploads_limited"),
+            ("D1_ERROR: rivet:uploads_waiting: SQLITE_CONSTRAINT", "uploads_waiting"),
             ("D1_ERROR: UNIQUE constraint failed: nonces.user_id, nonces.ts, nonces.nonce", "replayed"),
             ("D1_ERROR: UNIQUE constraint failed: users.handle", "handle_taken"),
             ("Your account has exceeded D1's free tier daily row read limit.", "daily_limit"),

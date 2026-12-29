@@ -1208,14 +1208,38 @@ async fn uploads_are_checked() {
 }
 
 #[tokio::test]
-async fn uploading_has_a_daily_limit() {
+async fn every_copy_of_a_file_is_deleted() {
+    let ada = user("ada").await;
+    let photo = vec![0xFF, 0xD8, 0xFF, 0xE0, 9, 9, 9, 9];
+    let photo = File::new(FileKind::Photo, [photo, vec![1; 3000]].concat()).unwrap();
+    let permits: Uploads = ada.send("POST", "/v1/uploads", json!({ "files": [photo.describe()] })).await;
+    let permit = &permits.files[0];
+    let data = [vec![0xFF, 0xD8, 0xFF, 0xE0, 9, 9, 9, 9], vec![1; 3000]].concat();
+    // A permit can be used more than once, and the host keeps every copy.
+    for _ in 0..3 {
+        ada.api.put(permit, data.clone().into(), |_| true).await.unwrap();
+    }
+    let new = json!({ "photos": [{ "id": permit.id, "width": 5, "height": 5 }] });
+    let post = ada.send::<FeedItem>("POST", "/v1/posts", new).await.post.unwrap();
+    let _: Done = ada.act("DELETE", &format!("/v1/posts/{}", post.id)).await;
+    wait_until_gone(&post.photos[0].url).await;
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(fetch(&post.photos[0].url).await.0, 404);
+}
+
+#[tokio::test]
+async fn unfinished_uploads_are_limited() {
     let ada = user("ada").await;
     let mut file = serde_json::to_value(sample(FileKind::Video, 1, 100).describe()).unwrap();
     file["size"] = json!(60_000_000);
-    for _ in 0..2 {
-        let _: Uploads = ada.send("POST", "/v1/uploads", json!({ "files": vec![&file; 4] })).await;
+    let _: Uploads = ada.send("POST", "/v1/uploads", json!({ "files": vec![&file; 3] })).await;
+    assert_eq!(ada.fails("POST", "/v1/uploads", Some(json!({ "files": [file] }))).await, "uploads_waiting");
+    let cleo = user("cleo").await;
+    let small = sample(FileKind::Photo, 1, 100).describe();
+    for _ in 0..6 {
+        let _: Uploads = cleo.send("POST", "/v1/uploads", json!({ "files": vec![&small; 4] })).await;
     }
-    assert_eq!(ada.fails("POST", "/v1/uploads", Some(json!({ "files": [file] }))).await, "uploads_limited");
+    assert_eq!(cleo.fails("POST", "/v1/uploads", Some(json!({ "files": [small] }))).await, "uploads_waiting");
     let bob = user("bob").await;
     let _: Uploads = bob.send("POST", "/v1/uploads", json!({ "files": [file] })).await;
 }
@@ -1292,7 +1316,8 @@ async fn costs_stay_within_budget() {
     let face = ada.get::<Me>("/v1/me").await.picture.unwrap();
     let photos: Vec<File> = (1..=4).map(|n| sample(FileKind::Photo, n, 2000)).collect();
     let new = json!({ "files": photos.iter().map(File::describe).collect::<Vec<_>>() });
-    report.push(("permit 4 photos", cost(&ada.raw("POST", "/v1/uploads", Some(new)).await), 60, 25));
+    // Each file looks at what this account hasn't finished, 24 at most.
+    report.push(("permit 4 photos", cost(&ada.raw("POST", "/v1/uploads", Some(new)).await), 90, 25));
     let ids = ada.upload(&photos).await;
     let new =
         json!({ "photos": ids.iter().map(|id| json!({ "id": id, "width": 4, "height": 3 })).collect::<Vec<_>>() });

@@ -105,7 +105,16 @@ fn clean(area: &mut [u8], depth: u8) -> Result<(), &'static str> {
                 area[at + 4..at + 8].copy_from_slice(b"free");
                 area[at + header..end].fill(0);
             }
-            b"moov" | b"trak" if depth < 2 => clean(&mut area[at + header..end], depth + 1)?,
+            b"moov" | b"trak" | b"mdia" if depth < 3 => clean(&mut area[at + header..end], depth + 1)?,
+            // Action cameras keep the place in a track of its own.
+            b"hdlr"
+                if depth == 3 && !matches!(area.get(at + header + 8..at + header + 12), Some(b"vide" | b"soun")) =>
+            {
+                return Err(
+                    "This video holds extra data, such as where it was recorded, that Rivet can't take out on \
+                            this device. Try another video.",
+                );
+            }
             _ => {}
         }
         at = end;
@@ -160,6 +169,18 @@ mod tests {
         assert!(!file.windows(place.len()).any(|w| w == place));
         assert_eq!(file.windows(4).filter(|w| w == b"keep").count(), 2);
         assert_eq!(file.windows(11).filter(|w| w == b"udta pixels").count(), 1);
+    }
+
+    #[test]
+    fn only_pictures_and_sound_are_accepted() {
+        let film = |kind: &[u8; 4]| {
+            let handler = part(b"hdlr", &[&[0; 8][..], kind, &[0; 13]].concat());
+            let track = part(b"trak", &part(b"mdia", &handler));
+            [part(b"ftyp", b"isom0000"), part(b"moov", &track)].concat()
+        };
+        assert!(remove_descriptions(&mut film(b"vide")).is_ok());
+        assert!(remove_descriptions(&mut film(b"soun")).is_ok());
+        assert!(remove_descriptions(&mut film(b"meta")).is_err());
     }
 
     #[test]

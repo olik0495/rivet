@@ -38,9 +38,11 @@ try {
   const kept = backend.files.names().sort().join();
   const [{ bytes }] = JSON.parse(d1(state, ["execute", "rivet", "--json", "--command", "SELECT bytes FROM storage_use WHERE user_id = 0"]))[0].results;
   if (kept !== "used.jpg,waiting.jpg" || bytes !== 11) throw new Error(`Forgotten uploads weren't removed: ${kept}, ${bytes} bytes noted`);
-  let full = "";
-  try { d1(state, ["execute", "rivet", "--command", "INSERT INTO uploads (id, user_id, kind, size, created_at) VALUES ('huge', -2, 1, 9000000000, 1)"]); } catch (error) { full = error.message; }
-  if (!full.includes("rivet:storage_full")) throw new Error(`The storage limit doesn't hold: ${full}`);
+  for (const [size, limit] of [[9_000_000_000, "storage_full"], [2_000_000_001, "own_storage_full"], [500_000_001, "uploads_limited"]]) {
+    let full = "";
+    try { d1(state, ["execute", "rivet", "--command", `INSERT INTO uploads (id, user_id, kind, size, state, created_at) VALUES ('huge', -2, 1, ${size}, 1, 1)`]); } catch (error) { full = error.message; }
+    if (!full.includes(`rivet:${limit}`)) throw new Error(`The limit ${limit} doesn't hold: ${full}`);
+  }
   console.log("Forgotten uploads are deleted, and the storage can't go over its limit.");
   console.log("The daily cleanup removes only expired rows and unused stickers, and seals old vaults.");
   if ((await compiled) !== 0) throw new Error("The tests don't compile.");

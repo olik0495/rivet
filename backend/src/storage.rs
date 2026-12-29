@@ -10,7 +10,10 @@ use rivet_types::{
     upload::{Format, HEAD_BYTES},
 };
 use sha2::{Digest, Sha256};
-use std::{cell::RefCell, fmt::Write};
+use std::{
+    cell::{Cell, RefCell},
+    fmt::Write,
+};
 use worker::{CacheMode, Env, Fetch, Headers, Method, Request, RequestInit, RequestRedirect, Response};
 
 /// Links stay the same for three days, so that apps can keep what they have
@@ -131,7 +134,11 @@ impl Bucket {
 }
 
 /// `None` inside when this server has no storage. Everything else still works.
-pub struct Storage(Option<Bucket>);
+pub struct Storage {
+    bucket: Option<Bucket>,
+    /// How many more requests this run may make. Cloudflare allows fifty.
+    left: Cell<u32>,
+}
 
 fn failed(what: &str) -> ApiError {
     worker::console_error!("storage: {what}");
@@ -144,7 +151,7 @@ impl Storage {
             let value = env.var(name).ok()?.to_string();
             (!value.trim().is_empty()).then(|| value.trim().to_owned())
         };
-        Self((|| {
+        Self::with((|| {
             let origin = read("STORAGE_ENDPOINT")?.trim_end_matches('/').to_owned();
             let host = origin.split_once("://")?.1.to_owned();
             // s3.eu-central-003.backblazeb2.com
@@ -161,12 +168,16 @@ impl Storage {
         })())
     }
 
+    fn with(bucket: Option<Bucket>) -> Self {
+        Self { bucket, left: Cell::new(40) }
+    }
+
     pub fn is_on(&self) -> bool {
-        self.0.is_some()
+        self.bucket.is_some()
     }
 
     fn bucket(&self) -> Res<&Bucket> {
-        self.0.as_ref().ok_or_else(|| {
+        self.bucket.as_ref().ok_or_else(|| {
             ApiError::new(
                 501,
                 "no_storage",
@@ -179,7 +190,7 @@ impl Storage {
     /// fresh link for uploads, and links to other sites as they are.
     pub fn link(&self, stored: &str) -> Option<String> {
         let Some(id) = stored.strip_prefix(PREFIX) else { return Some(stored.to_owned()) };
-        let bucket = self.0.as_ref()?;
+        let bucket = self.bucket.as_ref()?;
         let now = crate::auth::now();
         Some(bucket.link(id, now - now % LINK_ROUND, LINK_SECONDS))
     }
@@ -204,6 +215,8 @@ impl Storage {
 
     async fn ask(&self, method: Method, id: &str, query: &str, extra: &[(&str, &str)]) -> Res<Response> {
         let bucket = self.bucket()?;
+        let left = self.left.get().checked_sub(1).ok_or_else(|| failed("the rest has to wait"))?;
+        self.left.set(left);
         let headers = Headers::new();
         for (name, value) in bucket.headers(method.as_ref(), id, query, NO_BODY, crate::auth::now(), extra) {
             headers.set(&name, &value)?;
@@ -235,21 +248,26 @@ impl Storage {
         }
     }
 
-    /// Deletes a file for good. The host keeps versions, and without naming
-    /// one the file would only be hidden.
+    /// Deletes a file for good. The host keeps every version that was sent,
+    /// and once the newest is gone, the one before it is back. So this goes on
+    /// until nothing is left.
     pub async fn delete(&self, id: &str) -> Res<()> {
-        let found = self.ask(Method::Head, id, "", &[]).await?;
-        let version = match found.status_code() {
-            200 => found.headers().get("x-amz-version-id")?,
-            404 => return Ok(()),
-            code => return Err(failed(&format!("finding a version gave {code}"))),
-        };
-        // Unreserved characters only, or it would need another encoding.
-        let version = version.filter(|v| v.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b)));
-        let query = version.map(|v| format!("versionId={v}")).unwrap_or_default();
-        match self.ask(Method::Delete, id, &query, &[]).await?.status_code() {
-            200 | 204 | 404 => Ok(()),
-            code => Err(failed(&format!("deleting gave {code}"))),
+        loop {
+            let found = self.ask(Method::Head, id, "", &[]).await?;
+            let version = match found.status_code() {
+                200 => found.headers().get("x-amz-version-id")?,
+                404 => return Ok(()),
+                code => return Err(failed(&format!("finding a version gave {code}"))),
+            };
+            // Without naming a version, the file would only be hidden. These
+            // are unreserved characters; others would need another encoding.
+            let version = version
+                .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~".contains(&b)))
+                .ok_or_else(|| failed("no version to delete"))?;
+            match self.ask(Method::Delete, id, &format!("versionId={version}"), &[]).await?.status_code() {
+                200 | 204 | 404 => {}
+                code => return Err(failed(&format!("deleting gave {code}"))),
+            }
         }
     }
 }
@@ -303,7 +321,7 @@ mod tests {
 
     #[test]
     fn links_to_other_sites_stay_as_they_are() {
-        let off = Storage(None);
+        let off = Storage::with(None);
         assert_eq!(off.link("https://example.org/a.mp4").as_deref(), Some("https://example.org/a.mp4"));
         assert_eq!(off.link("upload:abc.mp4"), None);
         assert!(off.permit("a.jpg", Format::Jpeg, 1, NO_BODY).is_err_and(|e| e.code == "no_storage"));

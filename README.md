@@ -13,7 +13,8 @@ npm run dev:api     # the real backend on http://127.0.0.1:8787, with demo data
 npm run dev:app     # in a second terminal: the desktop app
 ```
 
-Uploaded files end up in a small stand-in for Backblaze (`scripts/storage.mjs`), so you need no account there either. Debug builds show demo accounts on the welcome screen. `npm run dev:api -- --fresh` starts with a clean database. 
+Uploaded files end up in a small stand-in for Backblaze (`scripts/storage.mjs`), so you need no account there either. Debug builds show demo accounts on the welcome screen. `npm run dev:api -- --fresh` starts with a clean database.
+
 ### Android
 
 You need Java 21 and the Android SDK with an NDK (`ANDROID_HOME`, `NDK_HOME` and `JAVA_HOME`; the usual folders are found by themselves), and once:
@@ -132,7 +133,7 @@ Rivet also needs a system keyring, such as GNOME Keyring or KWallet. It won't st
 - Whoever has the address of a photo or video can open it for up to 7 days, also without an account. Backblaze sees viewers' IP addresses.
 - **Little is stored, so little can be downloaded for free:** with 1 GB of files, that's about 3 GB a month. What Backblaze does beyond that on an account without a card isn't documented; expect photos and videos to stop loading.
 - Clips can also be links to MP4 or WebM files on other sites. Those sites see viewers' IP addresses, and a clip stops working if its file goes away.
-- **Overload:** there are limits per address and per account, but someone who sets out to can still use up, even with a few accounts, the day's free quota. Nothing leaks then; the app is just read-only until midnight UTC.
+- **Overload:** there are limits per address and per account, but someone who sets out to can still use up, even with a few accounts, the day's free quota. Nothing leaks then; the app is just read-only until midnight UTC. A modified app can also send the same file many times and fill the bucket for about a day, until Backblaze removes the old copies.
 - Signed reads expire after about a minute, but only logins and changes use a stored single-use code. Storing one for every read would use up the daily write limit.
 - The Windows installer has no paid certificate, so SmartScreen warns about it.
 - Android updates are installed by hand. Google is extending [developer verification](https://developer.android.com/developer-verification) to apps shared outside Play, so check its rules before each Android release.

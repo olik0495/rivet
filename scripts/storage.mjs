@@ -2,7 +2,7 @@
 // signatures, hashes, sizes and expiry like the real one, so that uploads can
 // be built and tested without an account.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 
@@ -48,7 +48,8 @@ function refuse(req, url) {
   return same(given, signature(req.method, url.pathname, text, req.headers, names, req.headers["x-amz-content-sha256"], stamp, scope)) ? null : "wrong signature";
 }
 
-/** Keeps files in a folder. `names()` lists what's stored. */
+/** Keeps files in a folder. `names()` lists what's stored. Like the real one,
+ * it keeps every version of a file: older ones are called `name~version`. */
 export async function start({ folder, port }) {
   mkdirSync(folder, { recursive: true });
   const refused = [];
@@ -67,15 +68,21 @@ export async function start({ folder, port }) {
       if (sha(body) !== req.headers["x-amz-content-sha256"]) { refused.push(`PUT ${name}: other content`); return say(400); }
       if (slow) await new Promise((r) => setTimeout(r, slow));
       const version = randomBytes(12).toString("hex");
+      const older = existsSync(file) ? JSON.parse(readFileSync(about, "utf8")) : null;
+      if (older) renameSync(file, `${file}~${older.version}`);
       writeFileSync(file, body);
-      writeFileSync(about, JSON.stringify({ version, type: req.headers["content-type"], cache: req.headers["cache-control"] }));
+      writeFileSync(about, JSON.stringify({ version, type: req.headers["content-type"], cache: req.headers["cache-control"], older }));
       return say(200, { "x-amz-version-id": version });
     }
     if (!existsSync(file)) return say(req.method === "DELETE" ? 204 : 404);
-    const { version, type, cache } = JSON.parse(readFileSync(about, "utf8"));
+    const { version, type, cache, older } = JSON.parse(readFileSync(about, "utf8"));
     if (req.method === "DELETE") {
       // Without a version, the real host only hides the file and keeps charging for it.
-      if (url.searchParams.get("versionId") === version) { rmSync(file); rmSync(about); }
+      if (url.searchParams.get("versionId") === version) {
+        rmSync(file);
+        rmSync(about);
+        if (older) { renameSync(`${file}~${older.version}`, file); writeFileSync(about, JSON.stringify(older)); }
+      }
       return say(204);
     }
     const data = readFileSync(file);
