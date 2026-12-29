@@ -30,31 +30,42 @@ export function svg(tag: string, attributes: Record<string, string | number>, ..
   return el;
 }
 
-// Drawn for Rivet on a 24px grid.
+// Drawn for Rivet on a 24px grid. The second path is the filled look an icon
+// takes on when its screen is open.
 const ICONS = {
-  home: "M4 11.5 12 5l8 6.5V20h-5.5v-5h-5v5H4z",
-  explore: "M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM15.3 15.3 20 20",
-  clips: "M7 3.5h10v17H7zM10.5 9v6l4.5-3z",
-  profile: "M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM4.5 20c.8-3.6 3.8-5.5 7.5-5.500s6.7 1.9 7.5 5.5",
-  settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 4.800v4.400M9 14.800v4.4",
-  shield: "M12 3.5 19 6v5.500c0 4.3-2.9 7.4-7 9-4.1-1.6-7-4.7-7-9V6z",
-  compose: "M12 5v14M5 12h14",
-  reply: "M4 5h16v11h-9l-4.5 3.800V16H4z",
-  repost: "M7 17V7.500h9M13 4.500l3 3-3 3M17 7v9.500H8M11 19.500l-3-3 3-3",
-  like: "M12 4.500a7.5 7.5 0 1 1 0 15 7.5 7.5 0 0 1 0-15zM12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6z",
-  more: "M5.5 12h.01M12 12h.01M18.5 12h.01",
-  back: "M19 12H5M11 6l-6 6 6 6",
-  close: "M6 6l12 12M18 6 6 18",
-  play: "M8 5.500v13l11-6.500z",
-  pause: "M8 5.500v13M16 5.500v13",
-  sound: "M4 9.500v5h3.500L12 18.500v-13L7.5 9.500zM15.5 9a4.2 4.2 0 0 1 0 6M18 6.500a7.8 7.8 0 0 1 0 11",
-  muted: "M4 9.500v5h3.500L12 18.500v-13L7.5 9.500zM16 9.500l5 5M21 9.500l-5 5",
-  quote: "M5 6h14v9h-7l-4 3.500V15H5zM9 10.500h6",
+  home: ["M3.500 10.500 12 3.600l8.500 6.900v8.500a1.700 1.700 0 0 1-1.700 1.700H5.200A1.700 1.700 0 0 1 3.500 19zM9.300 16h5.400",
+    "M11.200 2.700a1.300 1.300 0 0 1 1.600 0l8.200 6.600c.4.3.6.7.6 1.200V19a2.700 2.700 0 0 1-2.700 2.700H5.100A2.700 2.700 0 0 1 2.400 19v-8.500c0-.5.2-.9.6-1.200zM9.300 15a1 1 0 0 0 0 2h5.400a1 1 0 0 0 0-2z"],
+  explore: ["M10.800 4a6.800 6.800 0 1 1 0 13.600 6.800 6.800 0 0 1 0-13.600zM15.800 15.800l4.700 4.700"],
+  clips: ["M7 3.500h10A3.500 3.500 0 0 1 20.500 7v10a3.500 3.500 0 0 1-3.500 3.500H7A3.500 3.500 0 0 1 3.500 17V7A3.500 3.500 0 0 1 7 3.500zM10 8.700v6.600l5.500-3.300z",
+    "M7 2.500h10A4.500 4.500 0 0 1 21.500 7v10a4.500 4.500 0 0 1-4.500 4.500H7A4.500 4.500 0 0 1 2.500 17V7A4.500 4.500 0 0 1 7 2.500zM9.500 8.100v7.800a.6.6 0 0 0 .9.500l6.500-3.900a.6.6 0 0 0 0-1l-6.500-3.900a.6.6 0 0 0-.9.500z"],
+  settings: ["M4 7.500h8.500M17.500 7.500H20M4 16.500h2.500M11.500 16.500H20M15 5a2.500 2.500 0 1 1 0 5 2.500 2.500 0 0 1 0-5zM9 14a2.500 2.500 0 1 1 0 5 2.500 2.500 0 0 1 0-5z"],
+  shield: ["M12 3.500 19 6v5.500c0 4.300-2.900 7.400-7 9-4.100-1.600-7-4.700-7-9V6z"],
+  compose: ["M12 5v14M5 12h14"],
+  reply: ["M12 3.800c-4.800 0-8.500 3.300-8.500 7.600 0 2.300 1 4.300 2.800 5.700l-.7 3.500 3.900-1.900c.8.2 1.600.3 2.500.3 4.800 0 8.500-3.300 8.500-7.600S16.800 3.800 12 3.800z"],
+  repost: ["M4.500 12V9.500a3 3 0 0 1 3-3H19M16 3.500l3 3-3 3M19.500 12v2.500a3 3 0 0 1-3 3H5M8 20.500l-3-3 3-3"],
+  like: ["M12 20.300 4.600 13a4.900 4.900 0 0 1 0-7 4.900 4.900 0 0 1 6.900 0l.5.500.5-.500a4.900 4.900 0 0 1 6.900 0 4.900 4.900 0 0 1 0 7z"],
+  more: ["M5.500 12h.01M12 12h.01M18.500 12h.01"],
+  back: ["M15 4.500 7.500 12l7.500 7.500"],
+  up: ["M5 15l7-7 7 7"],
+  down: ["M5 9l7 7 7-7"],
+  close: ["M5.500 5.500l13 13M18.500 5.500l-13 13"],
+  refresh: ["M20 12a8 8 0 1 1-2.500-5.800M20 3.500v4.500h-4.500"],
+  play: ["M7.500 5.300v13.400a.8.800 0 0 0 1.200.7l10.800-6.700a.8.800 0 0 0 0-1.400L8.700 4.600a.8.800 0 0 0-1.200.7z"],
+  sound: ["M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM15.500 9a4.200 4.200 0 0 1 0 6M18 6.500a7.800 7.800 0 0 1 0 11"],
+  muted: ["M4 9.500v5h3.500L12 18.500v-13L7.500 9.500zM16 9.500l5 5M21 9.500l-5 5"],
+  text: ["M4.500 6h15M4.500 12h15M4.500 18h9"],
+  send: ["M12 19.500v-15M5.500 11 12 4.500l6.500 6.500"],
 } as const;
 export type Icon = keyof typeof ICONS;
 
 export const icon = (name: Icon): SVGElement =>
-  svg("svg", { viewBox: "0 0 24 24", class: `icon icon-${name}`, "aria-hidden": "true" }, svg("path", { d: ICONS[name] }));
+  svg("svg", { viewBox: "0 0 24 24", class: `icon icon-${name}`, "aria-hidden": "true" },
+    ...ICONS[name].map((d, i) => svg("path", { d, class: i ? "solid" : "line" })));
+
+/** The logo: a rivet seen from the side, which is also the i in the name. */
+export const logo = (): SVGElement => svg("svg", { viewBox: "0 0 48 48", class: "logo", "aria-hidden": "true" },
+  svg("circle", { cx: 24, cy: 12, r: 9.5, fill: "#ff4f38" }), svg("rect", { x: 17.5, y: 24.500, width: 13, height: 21, rx: 6.500, fill: "#f7f7f7" }));
+export const wordmark = (): HTMLElement => h("span", { class: "wordmark", role: "img", "aria-label": "Rivet" }, "r", h("i", null, "\u0131"), "vet");
 
 /** Runs a click handler with the button disabled until it finishes. */
 export function busy(action: (event: Event) => Promise<unknown>) {

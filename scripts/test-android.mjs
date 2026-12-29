@@ -61,7 +61,7 @@ try {
   await shot("02-home");
   step("key backup saved with Android's own file window");
 
-  await phone.click(".prompt");
+  await phone.click(".side .new");
   await phone.until("document.querySelector('dialog textarea')", "the composer");
   await phone.click("dialog textarea");
   for (let i = 0; i < 20 && !keyboard(); i++) await sleep(250);
@@ -100,7 +100,7 @@ try {
   await phone.until("location.hash === '' || location.hash === '#/home'", "back to the home screen");
   step("like, repost, and the back button closes menus and goes back");
   const wide = [];
-  for (const screen of ["/home", "/explore/popular", "/clips", `/u/${uma}`, "/settings", "/p/1", "/search?q=bruno"]) {
+  for (const screen of ["/home", "/home/popular", "/explore/clips", "/clips", `/u/${uma}`, "/settings", "/p/1", "/search?q=bruno"]) {
     await phone.go(screen);
     await sleep(400);
     if (await phone.eval("return document.documentElement.scrollWidth > innerWidth || document.querySelector('#view').scrollWidth > innerWidth")) wide.push(screen);

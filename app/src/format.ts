@@ -53,22 +53,33 @@ export function external(url: string): void {
   openLink(url).catch(() => toast("That link couldn't be opened."));
 }
 
-const PLATES = ["#8a4b2d", "#2f6b5e", "#4d5f7a", "#7a5a2a", "#5b4a6e", "#3d6a7a", "#7a3f45", "#566b36"];
+const COLOURS = [["#ff7a4d", "#d3203f"], ["#ffb347", "#e0530f"], ["#36cf9b", "#08655f"], ["#4b9bff", "#2433c4"], ["#9d78ff", "#4919b3"],
+  ["#ff7db8", "#b01760"], ["#27c4e6", "#0a4f8a"], ["#a7b0c0", "#414857"], ["#c9d94a", "#4f7d14"], ["#e783ff", "#6f18b8"]] as const;
+let drawn = 0;
 
-/** Everyone gets their own rivet pattern, worked out from their handle. */
-export function avatar(user: Pick<User, "handle">): SVGElement {
+/** Everyone gets their own colours, worked out from their handle. */
+function paint(handle: string): { id: string; fill: SVGElement } {
   let hash = 2166136261;
-  for (const c of user.handle) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619) >>> 0;
-  const plate = PLATES[hash % PLATES.length]!;
-  let bits = (hash >>> 3) & 255 || 0b01100110;
-  if ((bits & (bits - 1)) === 0) bits |= 0b10010000; // never a single lonely row
-  const dots: SVGElement[] = [];
-  for (let row = 0; row < 4; row++)
-    for (let col = 0; col < 2; col++)
-      if (bits & (1 << (row * 2 + col)))
-        for (const x of col ? [19, 29] : [9, 39]) dots.push(svg("circle", { cx: x, cy: 9 + row * 10, r: 3.4 }));
-  return svg("svg", { viewBox: "0 0 48 48", class: "avatar", "aria-hidden": "true" },
-    svg("rect", { width: 48, height: 48, rx: 11, fill: plate }), svg("g", { fill: "#f7ede2" }, ...dots));
+  for (const c of handle) hash = Math.imul(hash ^ c.charCodeAt(0), 16777619) >>> 0;
+  const [from, to] = COLOURS[hash % COLOURS.length]!;
+  const id = `paint-${++drawn}`;
+  const turn = (hash >>> 8) % 360;
+  return { id, fill: svg("linearGradient", { id, gradientTransform: `rotate(${turn} .5 .5)` }, svg("stop", { offset: 0, "stop-color": from }), svg("stop", { offset: 1, "stop-color": to })) };
+}
+
+export function avatar(user: Pick<User, "handle">): SVGElement {
+  const { id, fill } = paint(user.handle);
+  const letter = svg("text", { x: 24, y: 31.500 });
+  letter.textContent = /[a-z]/i.exec(user.handle)?.[0]?.toUpperCase() ?? "·";
+  return svg("svg", { viewBox: "0 0 48 48", class: "avatar", "aria-hidden": "true" }, fill, svg("rect", { width: 48, height: 48, fill: `url(#${id})` }), letter);
+}
+
+/** The wide picture behind a profile, in the same colours. */
+export function banner(user: Pick<User, "handle">): SVGElement {
+  const { id, fill } = paint(user.handle);
+  return svg("svg", { viewBox: "0 0 600 132", class: "banner", preserveAspectRatio: "xMidYMid slice", "aria-hidden": "true" }, fill,
+    svg("rect", { width: 600, height: 132, fill: `url(#${id})`, opacity: .55 }),
+    ...[0, 1, 2, 3].map((i) => svg("circle", { cx: 430, cy: 150, r: 70 + i * 62, fill: "none", stroke: "#fff", "stroke-opacity": .16 - i * .03, "stroke-width": 30 })));
 }
 
 export const plural = (n: number, one: string, many = one + "s") => `${number(n)} ${n === 1 ? one : many}`;

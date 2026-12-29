@@ -1,15 +1,15 @@
 import { asError, read } from "../api";
-import { compose } from "../dialogs";
+import { comments, compose } from "../dialogs";
 import { h, icon } from "../dom";
 import { avatar, external, number, rich, time } from "../format";
 import { empty, failure, skeleton, staleNote } from "../list";
 import { moreMenu, onCopies, repostMenu, toggle, unavailable } from "../post";
 import { back, go, type View } from "../router";
+import { calm, player } from "../state";
 import type { AppError, FeedItem, Page, Post } from "../types";
 
 /** How many clips on each side of the visible one keep their video loaded. */
 const NEAR = 1;
-const calm = matchMedia("(prefers-reduced-motion: reduce)");
 
 interface Clip {
   el: HTMLElement;
@@ -19,9 +19,6 @@ interface Clip {
   setMuted(): void;
   like(): void;
 }
-
-// Browsers only allow sound after a tap, so every session starts muted.
-let muted = true;
 
 /** `start` opens one clip first and carries on with older ones. */
 export function clips(start?: number): View {
@@ -98,7 +95,7 @@ export function clips(start?: number): View {
     if (key === "arrowdown" || key === "j") move(1);
     else if (key === "arrowup" || key === "k") move(-1);
     else if (key === " " && !target.closest("button, a")) clip?.toggle();
-    else if (key === "m") { muted = !muted; list.forEach((c) => c.setMuted()); }
+    else if (key === "m") { player.muted = !player.muted; list.forEach((c) => c.setMuted()); }
     else if (key === "l") clip?.like();
     else return;
     e.preventDefault();
@@ -107,6 +104,7 @@ export function clips(start?: number): View {
   const hidden = () => { onScreen = !document.hidden; arrange(); };
   const enter = () => {
     onScreen = true;
+    list.forEach((c) => c.setMuted());
     document.addEventListener("keydown", keys);
     document.addEventListener("visibilitychange", hidden);
     document.addEventListener("rivet:posted", added);
@@ -116,7 +114,9 @@ export function clips(start?: number): View {
   void load();
   const node = h("div", { class: "clips-page" }, h("h1", { class: "sr" }, "Clips"),
     start ? h("button", { class: "round clips-back", "aria-label": "Back", onclick: back }, icon("back")) : null,
-    h("button", { class: "button quiet clips-add", onclick: () => compose({ clip: true }) }, icon("compose"), "Add clip"), feed);
+    h("button", { class: "button quiet clips-add", onclick: () => compose({ clip: true }) }, icon("compose"), "Add clip"), feed,
+    h("div", { class: "clips-move" }, h("button", { class: "round", "aria-label": "Previous clip", onclick: () => move(-1) }, icon("up")),
+      h("button", { class: "round", "aria-label": "Next clip", onclick: () => move(1) }, icon("down"))));
   return {
     title: "Clips", node, enter,
     leave: () => {
@@ -135,20 +135,27 @@ function drawClip(post: Post, mutedChanged: () => void, next: () => void): Clip 
   if (media.poster) video.poster = media.poster;
   const progress = h("i", { class: "progress" });
   const problem = h("div", { class: "clip-problem", hidden: true });
-  const tap = h("button", { class: "clip-tap", onclick: () => flip() }, icon("play"));
-  const actions = h("div", { class: "clip-actions" });
-  const sound = h("button", { class: "sound", onclick: () => { muted = !muted; mutedChanged(); } });
+  const tap = h("button", { class: "clip-tap", onclick: (e: MouseEvent) => {
+    flip();
+    // The second tap of a double tap undoes the pause of the first, and likes.
+    if (e.detail === 2) love(e);
+  } }, icon("play"));
+  const actions = h("div");
+  const sound = h("button", { class: "sound", onclick: () => { player.muted = !player.muted; mutedChanged(); } });
+  const stage = h("div", { class: "stage" }, video, tap, problem,
+    h("div", { class: "clip-info" },
+      h("div", { class: "byline" }, h("a", { class: "name", href: `#/u/${post.author.handle}` }, `@${post.author.handle}`), time(post.created_at)),
+      post.body ? h("p", { class: "body" }, rich(post.body)) : null, sound),
+    progress);
   const el = h("section", { class: "clip", "data-post": post.id, "data-author": post.author.handle },
-    h("div", { class: "stage" }, video, tap, problem,
-      h("div", { class: "clip-info" },
-        h("div", { class: "row" }, avatar(post.author), h("div", { class: "byline" }, h("a", { class: "name", href: `#/u/${post.author.handle}` }, post.author.display_name), time(post.created_at))),
-        post.body ? h("p", { class: "body" }, rich(post.body)) : null, sound),
-      progress, actions));
+    stage, h("div", { class: "clip-actions" },
+      h("a", { class: "face", href: `#/u/${post.author.handle}`, "aria-label": `Profile of ${post.author.display_name}` }, avatar(post.author)), actions,
+      h("div", { class: "disc", "aria-hidden": "true" }, avatar(post.author))));
   let state: "far" | "near" | "active" = "far";
   let held = false; // paused by the user
 
   const button = (name: "like" | "reply" | "repost" | "more", label: string, count: number, run: (b: HTMLElement) => void, on?: boolean) => {
-    const b = h("button", { class: `act-${name}`, "aria-label": count ? `${label}, ${count}` : label, title: label, onclick: () => run(b) }, icon(name), h("span", null, count ? number(count) : ""));
+    const b = h("button", { class: `act-${name}`, "aria-label": count ? `${label}, ${count}` : label, title: label, onclick: () => run(b) }, h("i", null, icon(name)), h("span", null, count ? number(count) : ""));
     if (on !== undefined) b.setAttribute("aria-pressed", String(on));
     return b;
   };
@@ -156,7 +163,7 @@ function drawClip(post: Post, mutedChanged: () => void, next: () => void): Clip 
     const at = [...actions.children].indexOf(document.activeElement!);
     actions.replaceChildren(
       button("like", "Like", post.likes, () => void toggle(post, "like"), post.liked),
-      button("reply", "Replies", post.replies, () => go(`/p/${post.id}`)),
+      button("reply", "Comments", post.replies, () => comments(post)),
       button("repost", "Repost", post.reposts + post.quotes, (b) => repostMenu(b, post), post.reposted),
       button("more", "More", 0, (b) => moreMenu(b, post)));
     if (at >= 0) (actions.children[at] as HTMLElement).focus();
@@ -171,10 +178,22 @@ function drawClip(post: Post, mutedChanged: () => void, next: () => void): Clip 
   };
   const play = () => video.play().catch((e: DOMException) => {
     // AbortError only means we moved on before it started.
-    if (e.name === "NotAllowedError" && !video.muted) { muted = true; mutedChanged(); void video.play().catch(showPlaying); }
+    if (e.name === "NotAllowedError" && !video.muted) { player.muted = true; mutedChanged(); void video.play().catch(showPlaying); }
   }).then(showPlaying);
   const flip = () => { if (video.paused) { held = false; void play(); } else { held = true; video.pause(); } };
+  const love = (at?: MouseEvent) => {
+    if (at) {
+      const box = stage.getBoundingClientRect();
+      const heart = h("div", { class: "burst", "aria-hidden": "true" }, icon("like"));
+      heart.style.left = `${at.clientX - box.left}px`;
+      heart.style.top = `${at.clientY - box.top}px`;
+      setTimeout(() => heart.remove(), 800);
+      stage.append(heart);
+    }
+    if (!post.liked) void toggle(post, "like");
+  };
   const setMuted = () => {
+    const { muted } = player;
     video.muted = muted;
     sound.setAttribute("aria-label", muted ? "Turn sound on" : "Turn sound off");
     sound.replaceChildren(icon(muted ? "muted" : "sound"), h("span", null, media.credit ?? `Original sound by @${post.author.handle}`));
@@ -185,6 +204,8 @@ function drawClip(post: Post, mutedChanged: () => void, next: () => void): Clip 
   video.addEventListener("pause", showPlaying);
   for (const [event, on] of [["waiting", true], ["playing", false], ["canplay", false], ["error", false]] as const)
     video.addEventListener(event, () => el.classList.toggle("buffering", on && state === "active"));
+  // Upright videos fill the frame. Wide ones keep their full picture.
+  video.addEventListener("loadedmetadata", () => stage.classList.toggle("fill", video.videoHeight > video.videoWidth));
   video.addEventListener("timeupdate", () => { progress.style.transform = `scaleX(${video.duration ? video.currentTime / video.duration : 0})`; });
   video.addEventListener("error", () => {
     if (!video.hasAttribute("src")) return; // unloading, not a failure

@@ -1,11 +1,8 @@
-import "@fontsource/barlow/400.css";
-import "@fontsource/barlow/500.css";
-import "@fontsource/barlow/600.css";
-import "@fontsource/barlow-condensed/600.css";
+import "@fontsource-variable/onest";
 import "./styles.css";
 import { asError, checkUpdate, info, resume } from "./api";
 import { closeTop, compose } from "./dialogs";
-import { h, icon, type Icon } from "./dom";
+import { h, icon, logo, wordmark, type Icon } from "./dom";
 import { avatar } from "./format";
 import { empty, failure } from "./list";
 import { go, page, path, startRouter, type View } from "./router";
@@ -13,6 +10,7 @@ import { APP, state } from "./state";
 import type { Me } from "./types";
 import { clips } from "./views/clips";
 import { explore, home, search } from "./views/feeds";
+import { rail } from "./rail";
 import { moderation } from "./views/moderation";
 import { blocked, people, profile } from "./views/profile";
 import { settings, updateBanner } from "./views/settings";
@@ -27,7 +25,7 @@ const app = document.getElementById("app")!;
 function route(parts: string[], query: URLSearchParams): View {
   const [first, second = "", third] = parts;
   switch (first) {
-    case "home": return home();
+    case "home": return home(second);
     case "explore": return explore(second);
     case "search": return search(query.get("q") ?? "");
     case "clips": return clips();
@@ -43,17 +41,21 @@ function route(parts: string[], query: URLSearchParams): View {
 
 function enter(me: Me): void {
   state.me = me;
-  const nav: [string, string, Icon][] = [["Home", "/home", "home"], ["Explore", "/explore/recent", "explore"], ["Clips", "/clips", "clips"],
+  const nav: [string, string, Icon | "profile"][] = [["Home", "/home", "home"], ["Explore", "/explore/recent", "explore"], ["Clips", "/clips", "clips"],
     ["Profile", `/u/${me.handle}`, "profile"], ["Settings", "/settings", "settings"]];
-  const links = nav.map(([label, to, name]) => h("a", { href: `#${to}`, title: label, "aria-label": label }, icon(name), h("span", null, label)));
-  const main = h("main", { id: "view" });
+  const links = nav.map(([label, to, name]) => h("a", { href: `#${to}`, title: label, "aria-label": label }, name === "profile" ? avatar(me) : icon(name), h("span", null, label)));
+  links[3]!.dataset.me = "";
+  const slot = h("main", { class: "slot" });
+  const side = rail();
+  const scroller = h("div", { id: "view" }, slot, side.node);
   app.replaceChildren(h("div", { class: "shell" },
-    h("nav", { class: "side", "aria-label": "Main" }, h("a", { class: "brand", href: "#/home", "aria-label": `${APP} home` }, h("i", { class: "mark" }), h("span", null, APP)), links,
-      h("button", { class: "button new", title: "New post", "aria-label": "New post", onclick: () => compose() }, icon("compose"), h("span", null, "New post")),
-      h("a", { class: "account", href: `#/u/${me.handle}`, tabindex: -1, "aria-hidden": "true" }, avatar(me), h("span", null, `@${me.handle}`))),
-    main));
+    h("nav", { class: "side", "aria-label": "Main" }, h("a", { class: "brand", href: "#/home", "aria-label": `${APP} home` }, logo(), h("span", null, wordmark())), links,
+      h("button", { class: "button new", title: "New post", "aria-label": "New post", onclick: () => compose() }, icon("compose"), h("span", null, "Post")),
+      h("a", { class: "account", href: `#/u/${me.handle}`, tabindex: -1, "aria-hidden": "true" }, avatar(me), h("span", null, h("b", null, me.display_name), `@${me.handle}`))),
+    scroller));
   if (me.suspended) app.prepend(h("div", { class: "note", role: "alert" }, "Your account is suspended. You can read, but not post or interact."));
-  startRouter(main, route, (now) => {
+  startRouter(scroller, slot, route, (now) => {
+    side.refresh();
     const root = now.split(/[/?]/)[1];
     links.forEach((a, i) => {
       const to = nav[i]![1];
@@ -81,7 +83,7 @@ addEventListener("keydown", (e) => {
 addEventListener("auxclick", (e) => { if ((e.target as Element).closest?.("a")) e.preventDefault(); });
 
 async function start(): Promise<void> {
-  app.replaceChildren(h("div", { class: "splash", role: "status", "aria-label": "Starting" }, h("i", { class: "mark" })));
+  app.replaceChildren(h("div", { class: "splash", role: "status", "aria-label": "Starting" }, logo()));
   try {
     state.info = await info();
     const loaded = await resume();

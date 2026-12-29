@@ -13,11 +13,10 @@ for (const file of readdirSync(from)) {
   if (/\.(html|js|css)$/.test(file)) writeFileSync(join(to, file), readFileSync(join(from, file), "utf8").replaceAll("{{REPO}}", repo));
   else cpSync(join(from, file), join(to, file), { recursive: true });
 }
-for (const [family, weights] of [["barlow", [400, 600]], ["barlow-condensed", [600]]])
-  for (const weight of weights) for (const set of ["latin", "latin-ext"]) {
-    const name = `${family}-${set}-${weight}-normal.woff2`;
-    cpSync(join(root, "node_modules", "@fontsource", family, "files", name), join(to, "fonts", name));
-  }
+for (const set of ["latin", "latin-ext"]) {
+  const name = `onest-${set}-wght-normal.woff2`;
+  cpSync(join(root, "node_modules", "@fontsource-variable", "onest", "files", name), join(to, "fonts", name));
+}
 const left = readdirSync(to).filter((f) => /\.(html|js)$/.test(f) && readFileSync(join(to, f), "utf8").includes("{{"));
 if (left.length) throw new Error(`Unfilled placeholders in ${left}`);
 console.log(`Website built for ${repo}.`);

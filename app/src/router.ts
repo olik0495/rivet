@@ -6,14 +6,15 @@ type Render = (parts: string[], query: URLSearchParams) => View;
 interface Kept { view: View; top: number }
 const kept = new Map<number, Kept>();
 let current: { key: number; path: string; view: View } | null = null;
-let main: HTMLElement;
+let main: HTMLElement; // what scrolls
+let slot: HTMLElement; // where the screen goes
 let render: Render;
 let changed: (path: string) => void;
 
 export const path = () => location.hash.slice(1) || "/home";
 
-export function startRouter(element: HTMLElement, draw: Render, onchange: (path: string) => void): void {
-  main = element; render = draw; changed = onchange; current = null; kept.clear();
+export function startRouter(scroller: HTMLElement, place: HTMLElement, draw: Render, onchange: (path: string) => void): void {
+  main = scroller; slot = place; render = draw; changed = onchange; current = null; kept.clear();
   show(history.state?.key ?? 0, false);
 }
 
@@ -40,13 +41,13 @@ function show(key: number, restore: boolean): void {
   const [route = "", query = ""] = path().split("?");
   const view = saved?.view ?? render(route.split("/").filter(Boolean).map(decodeURIComponent), new URLSearchParams(query));
   current = { key, path: path(), view };
-  main.replaceChildren(view.node);
+  slot.replaceChildren(view.node);
   document.title = `${view.title} · Rivet`;
   main.scrollTop = saved?.top ?? 0;
   if (saved) view.enter?.();
   changed(path());
   // Tell screen readers where they are, without stealing focus from a field.
-  const heading = main.querySelector<HTMLElement>("h1");
+  const heading = slot.querySelector<HTMLElement>("h1");
   if (heading && !main.contains(document.activeElement)) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
 }
 

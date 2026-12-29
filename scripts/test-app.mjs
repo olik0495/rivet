@@ -168,12 +168,22 @@ try {
   await a.click(".clip .sound");
   await a.until("[...document.querySelectorAll('video')].every((v) => !v.muted)", "sound on");
   await a.click(".clip .sound");
-  await a.go("/home");
+  await a.go("/settings");
   check(await a.eval("return !document.querySelector('video')"), "tap to pause, sound button, and nothing keeps playing on other screens");
   await a.eval("history.back()");
   await a.until(`${clipsNow}[0]?.playing`, "playing again after going back");
 
-  await a.go("/home");
+  // In a feed, only the clip that's most in view plays, without sound.
+  await a.go(`/u/${uma}`);
+  await a.until("[...document.querySelectorAll('.post video')].filter((v) => !v.paused && v.currentTime > 0 && v.muted).length === 1", "the clip in the feed to play", 20000);
+  await a.go("/explore/recent");
+  await a.until("document.querySelectorAll('.post video').length > 3", "clips in Explore");
+  await a.until("[...document.querySelectorAll('.post video')].filter((v) => !v.paused && v.currentTime > 0).length === 1", "one playing clip in Explore", 20000);
+  await a.eval("document.querySelector('#view').scrollTo(0, 1500)");
+  await new Promise((r) => setTimeout(r, 1200));
+  check(await a.eval("const v = [...document.querySelectorAll('.post video')]; return v.filter((x) => !x.paused).length === 1 && v[0].paused && !v[0].hasAttribute('src')"), "clips in a feed play one at a time, muted, and unload off screen");
+
+  await a.go("/settings");
   await a.calm(true);
   await a.go("/clips");
   await a.until("document.querySelector('video[src]')", "a loaded clip");
@@ -192,6 +202,19 @@ try {
   await b.click(".clip .act-repost");
   await b.click(".menu button", "Repost");
   await b.text("Reposted.");
+  await b.click(".clip .act-reply");
+  await b.text("No comments yet");
+  await b.fill("dialog.comments textarea", "Lovely light.");
+  await b.click("dialog.comments button[type=submit]");
+  await b.until("document.querySelector('dialog.comments .post')?.innerText.includes('Lovely light.') && document.querySelector('.clip .act-reply span').textContent === '1'", "the comment and its count");
+  await shot(b, "18-comments");
+  await b.click("dialog.comments [aria-label=Close]");
+  step("comment on a clip without leaving it");
+  await b.click(".clip .act-like");
+  await b.until("document.querySelector('.clip .act-like[aria-pressed=false]')", "the like taken back");
+  await b.doubleClick(".clip .clip-tap");
+  await b.until("document.querySelector('.clip .act-like[aria-pressed=true]') && !document.querySelector('.clip').classList.contains('paused')", "a double tap to like and keep playing");
+  step("double tap likes a clip");
   await b.click(".clip .act-repost");
   await b.click(".menu button", "Quote");
   await b.fill("dialog textarea", "What a scene.");
@@ -201,7 +224,8 @@ try {
   await b.until("document.querySelectorAll('.post .clip-card').length === 2 && document.body.innerText.includes('Reposted by @')", "the repost and the quote of the clip");
   await shot(b, "14-clip-repost");
   await a.go(`/u/${uma}/clips`);
-  await a.click(".act-more");
+  await a.click(".tile");
+  await a.click(".clip .act-more");
   await a.click(".menu button", "Delete");
   await a.click("dialog .danger", "Delete");
   await a.text("This post is unavailable.");
@@ -221,7 +245,7 @@ try {
   await b.go("/home");
   await b.text("Showing what was saved");
   await shot(b, "09-offline");
-  await b.go("/explore/popular");
+  await b.go("/u/bruno");
   await b.text("You're offline");
   step("offline shows saved posts, or a clear message");
   backend = await start({ state, port, quiet: true });

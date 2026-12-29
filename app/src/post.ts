@@ -2,6 +2,7 @@ import { asError, write } from "./api";
 import { compose, confirm, menu, report, type MenuItem } from "./dialogs";
 import { h, icon, toast, type Icon } from "./dom";
 import { avatar, fullTime, number, rich, time } from "./format";
+import { inlineVideo, still } from "./inline";
 import { state } from "./state";
 import type { EmbeddedPost, FeedItem, Media, Post, Toggled, User } from "./types";
 
@@ -10,7 +11,10 @@ const copies = new Set<{ post: Post; el: HTMLElement; draw: () => void }>();
 export function patch(id: number, change: Partial<Post>): void {
   for (const copy of copies) {
     if (!copy.el.isConnected) { copies.delete(copy); continue; }
-    if (copy.post.id === id) { Object.assign(copy.post, change); copy.draw(); }
+    if (copy.post.id !== id) continue;
+    // Drawing again would cut a running animation short.
+    const same = Object.entries(change).every(([key, value]) => copy.post[key as keyof Post] === value);
+    if (!same) { Object.assign(copy.post, change); copy.draw(); }
   }
 }
 
@@ -30,16 +34,19 @@ export function byline(author: User, created: number): HTMLElement {
     h("span", { class: "handle" }, `@${author.handle}`), h("span", { class: "handle", "aria-hidden": "true" }, "·"), time(created));
 }
 
-function clipCard(id: number, media: Media): HTMLElement {
-  return h("a", { class: "clip-card", href: `#/clip/${id}`, "aria-label": "Watch this clip" },
-    media.poster ? h("img", { src: media.poster, alt: "", loading: "lazy", referrerpolicy: "no-referrer", onerror: (e: Event) => (e.target as HTMLElement).remove() }) : null,
-    h("span", { class: "play" }, icon("play")), media.credit ? h("span", { class: "credit" }, media.credit) : null);
+/** A clip in a feed plays where it is; inside a quote it's a still picture. */
+function clipCard(id: number, media: Media, small = false): HTMLElement {
+  const box = h("div", { class: "clip-card" }, small ? still(media) : null,
+    h("a", { class: "open", href: `#/clip/${id}`, "aria-label": "Watch this clip" }), h("span", { class: "play" }, icon("play")),
+    media.credit ? h("span", { class: "credit" }, media.credit) : null);
+  if (!small) inlineVideo(box, media);
+  return box;
 }
 
 export function embed(post: EmbeddedPost | null): HTMLElement {
   if (!post) return h("div", { class: "embed" }, unavailable());
   return h("div", { class: "embed" }, h("div", { class: "row" }, avatar(post.author), byline(post.author, post.created_at)),
-    post.body ? h("p", { class: "body" }, rich(post.body)) : null, post.media ? clipCard(post.id, post.media) : null,
+    post.body ? h("p", { class: "body" }, rich(post.body)) : null, post.media ? clipCard(post.id, post.media, true) : null,
     h("a", { class: "cover", href: `#/p/${post.id}`, "aria-label": `Open post by ${post.author.display_name}` }));
 }
 
@@ -49,6 +56,7 @@ export async function toggle(post: Post, what: "like" | "repost"): Promise<void>
   const before = { [flag]: post[flag], [count]: post[count] };
   // Show the change right away and take it back if the server disagrees.
   patch(post.id, { [flag]: on, [count]: post[count] + (on ? 1 : -1) });
+  if (on) document.querySelectorAll(`[data-post="${post.id}"] .act-${what}`).forEach((b) => b.classList.add("pop"));
   try {
     const result = await write<Toggled>({ kind: what, id: post.id, on });
     patch(post.id, { [flag]: result.active, [count]: result.count });
@@ -119,14 +127,14 @@ export function postCard(item: FeedItem, options: { focus?: boolean; threaded?: 
       post.quoted ? embed(post.quoted.post) : null,
       options.focus ? h("p", { class: "when" }, fullTime(post.created_at)) : null,
       actions),
+    h("button", { class: "act-more", "aria-label": "More", title: "More", onclick: (e: Event) => moreMenu(e.currentTarget as HTMLElement, post) }, icon("more")),
     options.focus ? null : h("a", { class: "cover", href: `#/p/${post.id}`, "aria-label": `Open post by ${post.author.display_name}` }));
   const draw = () => {
     const active = actions.contains(document.activeElement) ? [...actions.children].indexOf(document.activeElement!) : -1;
     actions.replaceChildren(
       action("reply", "Reply", post.replies, () => compose({ reply: post })),
       action("repost", "Repost", post.reposts + post.quotes, (b) => repostMenu(b, post), post.reposted),
-      action("like", "Like", post.likes, () => void toggle(post, "like"), post.liked),
-      action("more", "More", 0, (b) => moreMenu(b, post)));
+      action("like", "Like", post.likes, () => void toggle(post, "like"), post.liked));
     if (active >= 0) (actions.children[active] as HTMLElement).focus();
   };
   draw();

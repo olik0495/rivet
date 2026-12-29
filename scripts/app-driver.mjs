@@ -104,7 +104,7 @@ export class App {
   gone = (needle) => this.until(`!document.body.innerText.includes(${JSON.stringify(needle)})`, `"${needle}" to go away`);
 
   /** A real mouse click in the middle of the element. */
-  async click(selector, text = "") {
+  async click(selector, text = "", clicks = 1) {
     const find = `[...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => e.checkVisibility() && (e.innerText || e.getAttribute("aria-label") || "").includes(${JSON.stringify(text)}) && !e.disabled)`;
     await this.until(find + " && true", `${selector} "${text}"`);
     // Fonts and late layout can move things just after a screen opens, so wait until it holds still.
@@ -119,8 +119,11 @@ export class App {
       }
       if (!last) throw new Error("the element went away");
       return last;`);
-    for (const type of ["mousePressed", "mouseReleased"]) await this.cdp("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+    for (let n = 1; n <= clicks; n++)
+      for (const type of ["mousePressed", "mouseReleased"]) await this.cdp("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: n });
   }
+
+  doubleClick = (selector) => this.click(selector, "", 2);
 
   async fill(selector, value) {
     await this.until(`!!document.querySelector(${JSON.stringify(selector)})`, selector);

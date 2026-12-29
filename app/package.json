@@ -15,8 +15,7 @@
     "vite": "8.4.6"
   },
   "dependencies": {
-    "@fontsource/barlow": "6.0.1",
-    "@fontsource/barlow-condensed": "6.0.1",
+    "@fontsource-variable/onest": "6.0.1",
     "@tauri-apps/api": "2.13.0"
   }
 }

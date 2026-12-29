@@ -1,13 +1,24 @@
 import { compose } from "../dialogs";
-import { h, icon } from "../dom";
-import { avatar } from "../format";
+import { h, icon, wordmark } from "../dom";
+import { avatar, number } from "../format";
+import { still } from "../inline";
 import { empty, loader, pagedList, type List } from "../list";
 import { postCard } from "../post";
-import { go, page, type View } from "../router";
+import { go, type View } from "../router";
+import { state } from "../state";
 import type { FeedItem, Page, Read, User } from "../types";
 
-export const postList = (request: (cursor: number | null) => Read, none: () => HTMLElement): List =>
-  pagedList<FeedItem>({ request, draw: (item) => postCard(item), empty: none });
+export const postList = (request: (cursor: number | null) => Read, none: () => HTMLElement, first?: (items: FeedItem[]) => void): List =>
+  pagedList<FeedItem>({ request, draw: (item) => postCard(item), empty: none, first });
+
+/** Clips as a wall of pictures. */
+export function clipGrid(request: (cursor: number | null) => Read, none: () => HTMLElement): List {
+  const list = pagedList<FeedItem>({ request, empty: none, draw: ({ post }) => post?.media
+    ? h("a", { class: "tile", href: `#/clip/${post.id}`, "aria-label": `Clip by ${post.author.display_name}${post.body ? `: ${post.body}` : ""}` },
+        still(post.media), post.likes ? h("span", null, icon("like"), number(post.likes)) : null) : null });
+  list.querySelector(".items")!.classList.add("grid");
+  return list;
+}
 
 /** Adds the user's own new posts to the top of a list while it's on screen. */
 function live(list: List, wants: (item: FeedItem) => boolean): Pick<View, "leave" | "enter"> {
@@ -17,14 +28,37 @@ function live(list: List, wants: (item: FeedItem) => boolean): Pick<View, "leave
   return { enter, leave: () => document.removeEventListener("rivet:posted", add) };
 }
 
-export function home(): View {
-  const list = postList((cursor) => ({ kind: "home", cursor }), () =>
-    empty("It's quiet here", "Follow a few people and their posts will show up on this page.",
-      h("a", { class: "button", href: "#/explore/recent" }, "Find people in Explore")));
+/** You, then whoever posted lately. A hot ring means there's a clip to watch. */
+function tray(items: FeedItem[]): HTMLElement[] {
+  const people = new Map<string, { user: User; clip: number | null }>();
+  for (const { post } of items) {
+    if (!post || post.author.handle === state.me!.handle) continue;
+    const known = people.get(post.author.handle);
+    if (!known) people.set(post.author.handle, { user: post.author, clip: post.media ? post.id : null });
+    else if (known.clip === null && post.media) known.clip = post.id;
+  }
+  return [
+    h("button", { onclick: () => compose(), "aria-label": "Write a post" }, h("div", { class: "ring" }, avatar(state.me!), h("b", null, icon("compose"))), h("span", null, "You")),
+    ...[...people.values()].slice(0, 20).map(({ user, clip }) =>
+      h("a", { href: clip ? `#/clip/${clip}` : `#/u/${user.handle}`, "aria-label": clip ? `Watch @${user.handle}'s clip` : `@${user.handle}` },
+        h("div", { class: clip ? "ring hot" : "ring" }, avatar(user)), h("span", null, user.handle))),
+  ];
+}
+
+export function home(which: string): View {
+  const kind = which === "popular" ? "popular" : "home";
+  const row = h("div", { class: "tray", role: "group", "aria-label": "People who posted lately" }, tray([]));
+  const list = postList((cursor) => ({ kind, cursor }), () => kind === "home"
+    ? empty("It's quiet here", "Follow a few people and their posts will show up on this page.",
+        h("a", { class: "button", href: "#/home/popular" }, "See what's popular"))
+    : empty("Nothing here yet", "Be the first to post something.", h("button", { class: "button", onclick: () => compose() }, "Write a post")),
+    (items) => row.replaceChildren(...tray(items)));
   const node = h("div", { class: "page" },
-    h("header", { class: "bar" }, h("h1", null, "Home"), h("button", { class: "link", onclick: () => list.reload() }, "Refresh")),
-    h("button", { class: "prompt", onclick: () => compose() }, "What's on your mind?"), list);
-  return { title: "Home", node, ...live(list, (i) => i.post?.reply_to === null) };
+    h("header", { class: "bar home" }, h("h1", { class: "sr" }, "Home"), wordmark(),
+      tabs("Home", [["Following", "#/home", kind === "home"], ["Popular", "#/home/popular", kind === "popular"]]),
+      h("button", { class: "round", "aria-label": "Refresh", title: "Refresh", onclick: () => list.reload() }, icon("refresh"))),
+    row, h("button", { class: "prompt home", onclick: () => compose() }, avatar(state.me!), "What's on your mind?", h("i", { class: "button", "aria-hidden": "true" }, "Post")), list);
+  return { title: "Home", node, ...live(list, (i) => kind === "home" && i.post?.reply_to === null) };
 }
 
 export function searchBox(value = ""): HTMLElement {
@@ -38,13 +72,16 @@ export function searchBox(value = ""): HTMLElement {
 export const tabs = (label: string, items: [string, string, boolean][]) =>
   h("nav", { class: "tabs", "aria-label": label }, items.map(([text, href, on]) => h("a", { href, "aria-current": on ? "page" : null }, text)));
 
+const searchPage = (title: string, value: string, ...children: Node[]) =>
+  h("div", { class: "page" }, h("header", { class: "bar" }, h("h1", { class: "sr" }, title), searchBox(value)), children);
+
 export function explore(which: string): View {
-  const kind = which === "popular" ? "popular" : "recent";
-  const list = postList((cursor) => ({ kind, cursor }), () =>
-    empty("Nothing here yet", "Be the first to post something.", h("button", { class: "button", onclick: () => compose() }, "Write a post")));
-  const node = page("Explore", searchBox(), tabs("Explore", [
-    ["Recent", "#/explore/recent", kind === "recent"], ["Popular", "#/explore/popular", kind === "popular"]]), list);
-  return { title: "Explore", node, ...live(list, (i) => kind === "recent" && i.post?.reply_to === null) };
+  const wall = which === "clips";
+  const list = wall
+    ? clipGrid((cursor) => ({ kind: "clips", cursor }), () => empty("No clips yet", "Share a direct link to a vertical video to start.", h("button", { class: "button", onclick: () => compose({ clip: true }) }, "Add a clip")))
+    : postList((cursor) => ({ kind: "recent", cursor }), () => empty("Nothing here yet", "Be the first to post something.", h("button", { class: "button", onclick: () => compose() }, "Write a post")));
+  const node = searchPage("Explore", "", tabs("Explore", [["Latest", "#/explore/recent", !wall], ["Clips", "#/explore/clips", wall]]), list);
+  return { title: "Explore", node, ...live(list, (i) => !wall && i.post?.reply_to === null) };
 }
 
 export const userRow = (user: User, extra?: HTMLElement) =>
@@ -55,5 +92,5 @@ export function search(q: string): View {
   const people = loader<Page<User>>({ kind: "search_users", q }, (found) =>
     found.items.length ? found.items.slice(0, 8).map((u) => userRow(u)) : h("p", { class: "hint pad" }, "No handles start with that."), 1);
   const posts = postList((cursor) => ({ kind: "search_posts", q, cursor }), () => empty("No posts found", "Try fewer or different words."));
-  return { title: `Search: ${q}`, node: page("Search", searchBox(q), h("h2", { class: "section" }, "People"), people, h("h2", { class: "section" }, "Posts"), posts) };
+  return { title: `Search: ${q}`, node: searchPage("Search", q, h("h2", { class: "section" }, "People"), people, h("h2", { class: "section" }, "Posts"), posts) };
 }

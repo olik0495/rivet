@@ -1,13 +1,13 @@
 import { asError, write } from "../api";
 import { backup, dialog, field, menu, report, type MenuItem } from "../dialogs";
 import { busy, h, icon, toast } from "../dom";
-import { avatar, number, rich } from "../format";
+import { avatar, banner, number, rich } from "../format";
 import { empty, loader, pagedList } from "../list";
 import { block } from "../post";
 import { back, refresh, type View } from "../router";
 import { state } from "../state";
 import type { Me, Profile, Tab, Toggled, User } from "../types";
-import { postList, tabs, userRow } from "./feeds";
+import { clipGrid, postList, tabs, userRow } from "./feeds";
 
 const joined = new Intl.DateTimeFormat("en", { month: "long", year: "numeric" });
 const header = (title: string, extra?: HTMLElement) => h("header", { class: "bar" },
@@ -66,11 +66,12 @@ function head(p: Profile): HTMLElement {
   const actions = p.is_me
     ? [h("button", { class: "button quiet", onclick: editProfile }, "Edit profile"), h("a", { class: "round", href: "#/settings", "aria-label": "Settings" }, icon("settings"))]
     : [p.viewer_blocks ? unblock(p.handle) : p.blocks_viewer || p.suspended ? null : followButton(p, followers), more];
-  return h("section", { class: "profile" }, h("div", { class: "row" }, avatar(p), h("span", { class: "grow" }), actions),
+  return h("section", { class: "profile" }, banner(p), h("div", { class: "row" }, avatar(p), h("span", { class: "grow" }), actions),
     h("h2", null, p.display_name), h("p", { class: "handle" }, `@${p.handle}`, p.follows_viewer ? h("span", { class: "tag" }, "Follows you") : null),
     p.bio ? h("p", { class: "body" }, rich(p.bio)) : null,
-    h("p", { class: "counts" }, h("a", { href: `#/u/${p.handle}/following` }, h("strong", null, number(p.following)), " following"),
-      h("a", { href: `#/u/${p.handle}/followers` }, followers, p.followers === 1 ? " follower" : " followers"), h("span", null, `Joined ${joined.format(p.created_at * 1000)}`)));
+    h("p", { class: "counts" }, h("span", null, h("strong", null, number(p.posts)), p.posts === 1 ? " post" : " posts"), h("a", { href: `#/u/${p.handle}/following` }, h("strong", null, number(p.following)), " following"),
+      h("a", { href: `#/u/${p.handle}/followers` }, followers, p.followers === 1 ? " follower" : " followers")),
+    h("p", { class: "hint" }, `Joined ${joined.format(p.created_at * 1000)}`));
 }
 
 export function profile(handle: string, tabName?: string): View {
@@ -86,7 +87,7 @@ export function profile(handle: string, tabName?: string): View {
       mine && localStorage.getItem("backed-up") !== p.handle
         ? h("div", { class: "note" }, h("span", null, "Your key isn't backed up from this device yet. If you lose it, you lose the account."), h("button", { class: "link", onclick: () => backup(refresh) }, "Back up now")) : null,
       top, tabs("Profile", [["Posts", base, tab === "posts"], ["Replies", `${base}/replies`, tab === "replies"], ["Clips", `${base}/clips`, tab === "clips"]]),
-      postList((cursor) => ({ kind: "profile_posts", handle, tab, cursor }), () =>
+      (tab === "clips" ? clipGrid : postList)((cursor) => ({ kind: "profile_posts", handle, tab, cursor }), () =>
         empty(`No ${tab} yet`, mine ? "What you share will show up here." : `@${p.handle} hasn't shared any ${tab}.`)),
     ];
   }, 2);

@@ -8,7 +8,7 @@ Microblog and vertical clips. Tauri 2 app, Rust Worker, D1. Setup, deployment an
 - `crates/client`: signed API client and the encrypted key backup. `crates/e2e`: API tests.
 - `backend/src`: the Worker. `lib.rs` lists every route. `media.rs` has the `MediaStorage` trait for a future upload host.
 - `migrations`: D1 schema, counters and limits. Never edit a migration that has been deployed; add a new one.
-- `app/src`: TypeScript UI without a framework. `app/src-tauri/src`: keys, cache, signing, API calls, updates.
+- `app/src`: TypeScript UI without a framework. `styles.css` holds the whole look: true black, one coral accent (`--hot`), sidebar on wide windows and a bottom bar under 700px. `inline.ts` plays videos in feeds, `views/clips.ts` the full-screen ones. `app/src-tauri/src`: keys, cache, signing, API calls, updates.
 - `app/src-tauri/gen/android`: the Android project. `MainActivity.kt` handles screen edges, the keyboard and the back button. It's edited by hand: don't run `tauri android init` again without checking the diff.
 - `scripts`: local backend, tests, release checks. `website`: static site, built by `build-site.mjs`.
 
@@ -29,6 +29,7 @@ Before a commit, run formatting, both clippy runs and the tests for whatever cha
 
 - Every change goes through `Viewer::commit`, which stores the single-use code and applies write limits in the same transaction.
 - Only parameterised SQL. Validate in `crates/types` and again on the server.
+- Only one video plays at a time, always muted at first, and videos off screen are unloaded.
 - UI text goes through `h()` and `rich()`, never `innerHTML`.
 - The UI never sees the private key and never picks an API path: `read` and `write` in `requests.rs` map names to paths.
 - Desktop-only code, such as the updater, sits behind `#[cfg(desktop)]` and a target-specific dependency.

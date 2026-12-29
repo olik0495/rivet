@@ -1,7 +1,7 @@
 import { asError, demoLogin, importKey, pickBackup, signup } from "../api";
 import { backup, field } from "../dialogs";
-import { busy, h } from "../dom";
-import { APP, state } from "../state";
+import { busy, h, wordmark } from "../dom";
+import { state } from "../state";
 import type { Loaded, Me } from "../types";
 
 /** The first screen: make an account, or bring one from another device. */
@@ -17,9 +17,8 @@ export function welcome(entered: (me: Me) => void, notice?: string): HTMLElement
   show("new");
   return h("main", { class: "welcome" },
     h("section", { class: "pitch" },
-      h("div", { class: "mark", "aria-hidden": "true" }),
-      h("h1", null, APP),
-      h("p", null, "Short posts and vertical clips. No passwords, no email address, no ads.")),
+      wordmark(), h("h1", null, "Short posts. Tall clips."),
+      h("p", null, "No passwords, no email address, no ads.")),
     h("section", { class: "plate" },
       notice ? h("p", { class: "note", role: "alert" }, notice) : null, tabs, body,
       state.info.debug

@@ -114,4 +114,4 @@ Rivet also needs a system keyring, such as GNOME Keyring or KWallet. It won't st
 
 ## Licence
 
-[MIT](LICENSE). The Barlow fonts use the SIL Open Font License. Demo clips belong to the authors credited on each one.
+[MIT](LICENSE). The Onest font uses the SIL Open Font License. Demo clips belong to the authors credited on each one.

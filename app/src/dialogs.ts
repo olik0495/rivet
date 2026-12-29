@@ -1,13 +1,15 @@
 import { asError, checkClip, exportKey, write } from "./api";
-import { busy, h, icon, toast, type Child } from "./dom";
-import { embed } from "./post";
+import { busy, h, icon, svg, toast, type Child } from "./dom";
+import { avatar } from "./format";
+import { pagedList } from "./list";
+import { embed, patch, postCard } from "./post";
 import { state } from "./state";
-import type { EmbeddedPost, FeedItem, Media, NewPost } from "./types";
+import type { EmbeddedPost, FeedItem, NewPost, Post } from "./types";
 
-export function dialog(title: string, body: Child, options: { wide?: boolean; onclose?: () => void } = {}): HTMLDialogElement {
+export function dialog(title: string, body: Child, options: { kind?: "wide" | "comments"; onclose?: () => void } = {}): HTMLDialogElement {
   const close = h("button", { class: "round", "aria-label": "Close", type: "button" }, icon("close"));
-  const el = h("dialog", { "aria-label": title, class: options.wide ? "wide" : null },
-    h("header", null, h("h2", null, title), close), h("div", { class: "dialog-body" }, body));
+  const el = h("dialog", { "aria-label": title, class: options.kind ?? null },
+    h("header", null, close, h("h2", null, title), h("span")), h("div", { class: "dialog-body" }, body));
   close.addEventListener("click", () => el.close());
   // A press that both starts and ends on the backdrop closes the dialog.
   let pressed = false;
@@ -59,7 +61,9 @@ export function menu(anchor: HTMLElement, items: MenuItem[]): void {
   });
   (anchor.closest("dialog") ?? document.body).append(el);
   const a = anchor.getBoundingClientRect(), m = el.getBoundingClientRect();
-  el.style.left = `${Math.max(8, Math.min(a.left, innerWidth - m.width - 8))}px`;
+  // Opens towards the middle of the window.
+  const left = a.left > innerWidth / 2 ? a.right - m.width : a.left;
+  el.style.left = `${Math.max(8, Math.min(left, innerWidth - m.width - 8))}px`;
   el.style.top = `${a.bottom + m.height + 8 > innerHeight ? Math.max(8, a.top - m.height - 4) : a.bottom + 4}px`;
   document.addEventListener("pointerdown", outside, true);
   anchor.setAttribute("aria-expanded", "true");
@@ -82,6 +86,8 @@ export function compose(options: { reply?: EmbeddedPost; quote?: EmbeddedPost; c
     placeholder: reply ? `Reply to @${reply.author.handle}` : quote ? "Add your thoughts" : "What's on your mind?",
   });
   const count = h("span", { class: "count", role: "status" });
+  const dial = svg("circle", { class: "fill", cx: 13, cy: 13, r: 10, pathLength: 100, "stroke-dasharray": "0 100" });
+  const meter = svg("svg", { class: "dial", viewBox: "0 0 26 26", "aria-hidden": "true" }, svg("circle", { cx: 13, cy: 13, r: 10 }), dial);
   const error = h("p", { class: "error", role: "alert" });
   const url = h("input", { type: "url", inputmode: "url", placeholder: "https://example.org/video.mp4", autocomplete: "off" });
   const poster = h("input", { type: "url", inputmode: "url", placeholder: "https://example.org/cover.jpg", autocomplete: "off" });
@@ -97,6 +103,9 @@ export function compose(options: { reply?: EmbeddedPost; quote?: EmbeddedPost; c
     const n = length(text.value);
     count.textContent = n > MAX - 60 ? String(MAX - n) : "";
     count.classList.toggle("over", n > MAX);
+    meter.classList.toggle("over", n > MAX);
+    dial.setAttribute("stroke-dasharray", `${Math.min(100, (n / MAX) * 100)} 100`);
+    dial.setAttribute("visibility", n ? "visible" : "hidden");
     send.disabled = n > MAX || (n === 0 && !(clip && url.value.trim()));
     clipFields.hidden = !clip;
     toggle.replaceChildren(icon("clips"), clip ? "Remove video" : "Add video link");
@@ -129,14 +138,14 @@ export function compose(options: { reply?: EmbeddedPost; quote?: EmbeddedPost; c
         update();
       }
     },
-  }, text, reply || quote ? null : clipFields, error,
-    h("div", { class: "row" }, reply || quote ? null : toggle, h("span", { class: "grow" }), count, send));
+  }, h("div", { class: "write" }, avatar(state.me!), text), reply || quote ? null : clipFields, error,
+    h("div", { class: "row toolbar" }, reply || quote ? null : toggle, h("span", { class: "grow" }), count, meter, send));
   form.addEventListener("input", update);
   form.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) form.requestSubmit(); });
   update();
 
   let sent = false;
-  const el = dialog(reply ? "Reply" : quote ? "Quote" : "New post", [reply || quote ? embed(reply ?? quote!) : null, form], { wide: true });
+  const el = dialog(reply ? "Reply" : quote ? "Quote" : "New post", [reply || quote ? embed(reply ?? quote!) : null, form], { kind: "wide" });
   // Don't lose a draft to a stray Escape or click.
   el.addEventListener("cancel", (e) => {
     if (sent || !(text.value.trim() || url.value.trim())) return;
@@ -144,6 +153,34 @@ export function compose(options: { reply?: EmbeddedPost; quote?: EmbeddedPost; c
     confirm("Discard this draft?", "What you've written won't be saved.", "Discard", async () => { sent = true; el.close(); });
   });
   text.focus();
+}
+
+/** The replies to a clip, next to it or over it, while it keeps playing. */
+export function comments(post: Post): void {
+  const list = pagedList<FeedItem>({ request: (cursor) => ({ kind: "replies", id: post.id, cursor }), draw: (item) => postCard(item),
+    empty: () => h("p", { class: "hint pad" }, "No comments yet. Start the conversation.") });
+  const text = h("textarea", { rows: 1, placeholder: "Add a comment", "aria-label": `Reply to @${post.author.handle}` });
+  const error = h("p", { class: "error", role: "alert" });
+  const send = h("button", { class: "button", type: "submit", "aria-label": "Send", disabled: true }, icon("send"));
+  const update = () => { const n = length(text.value); send.disabled = !n || n > MAX; error.textContent = n > MAX ? `${n - MAX} characters too long.` : ""; };
+  const form = h("form", { class: "quick", onsubmit: async (e: Event) => {
+    e.preventDefault();
+    if (send.disabled) return;
+    send.disabled = true;
+    try {
+      const item = await write<FeedItem>({ kind: "post", post: { body: text.value, reply_to: post.id } });
+      text.value = "";
+      list.querySelector(".foot .hint")?.remove();
+      const card = postCard(item);
+      list.querySelector(".items")!.append(card);
+      card.scrollIntoView({ block: "nearest" });
+      patch(post.id, { replies: post.replies + 1 });
+    } catch (err) { error.textContent = asError(err).message; send.disabled = false; return; }
+    update();
+  } }, avatar(state.me!), text, send, error);
+  form.addEventListener("input", update);
+  form.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
+  dialog("Comments", [list, form], { kind: "comments" });
 }
 
 const REASONS: [string, string][] = [
@@ -193,5 +230,3 @@ export function backup(onclose?: () => void): void {
     field("Passphrase", one, "At least 10 characters. A few random words work well."), field("Repeat passphrase", two), error,
     h("div", { class: "row end" }, save)), { onclose });
 }
-
-export const mediaLabel = (media: Media) => (media.credit ? `Video: ${media.credit}` : "Video");

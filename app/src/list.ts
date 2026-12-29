@@ -49,6 +49,8 @@ export function pagedList<T>(options: {
   request: (cursor: number | null) => Read;
   draw: (item: T) => Node | null;
   empty: () => HTMLElement;
+  /** Gets the first page, for things shown above the list. */
+  first?: (items: T[]) => void;
 }): List {
   const items = h("div", { class: "items" });
   const foot = h("div", { class: "foot" });
@@ -70,7 +72,7 @@ export function pagedList<T>(options: {
     try {
       const loaded = await read<Page<T>>(options.request(cursor));
       if (mine !== run) return;
-      if (first) items.replaceChildren();
+      if (first) { items.replaceChildren(); options.first?.(loaded.data.items); }
       const note = staleNote(loaded, () => box.reload());
       if (note) items.append(note);
       for (const item of loaded.data.items) {
