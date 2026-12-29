@@ -165,8 +165,31 @@ try {
   await shot("11-chat");
   phone.shell("input keyevent BACK"); // hides the keyboard
   await sleep(600);
+  check(await phone.eval("return /Read$/.test([...document.querySelectorAll('.stamp.mine')].at(-1).textContent)"), "your message says that it was read");
+  // A sticker, drawn with a finger.
+  await phone.click(".talk-box .round", "Stickers");
+  await phone.click(".sticker-add");
+  await phone.tapSystem((n) => n.text.startsWith("rivet-face") || /^(Photo|Image|Media item) taken/i.test(n.label), "the photo in Android's window");
+  await phone.until("document.querySelector('.cut-board')", "the picture to cut");
+  await sleep(700);
+  const board = await phone.eval("const r = document.querySelector('.cut-board').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, dpr: devicePixelRatio }");
+  const finger = (kind, i) => `input motionevent ${kind} ${[board.x + board.w * (.5 + .38 * Math.cos(i * .52)), board.y + board.h * (.5 + .42 * Math.sin(i * .52))].map((n) => Math.round(n * board.dpr)).join(" ")}`;
+  phone.shell([finger("DOWN", 0), ...Array.from({ length: 11 }, (_, i) => finger("MOVE", i + 1)), finger("UP", 11.6)].join("; "));
+  await phone.until("document.querySelector('dialog .hint').textContent.includes('Draw again')", "the cut-out");
+  await sleep(400);
+  check(await phone.eval("return document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('dialog .button')].at(-1).getBoundingClientRect().bottom <= innerHeight"), "the sticker maker fits the screen");
+  await shot("16-new-sticker");
+  await phone.click("dialog .button", "Save and send");
+  await phone.until("[...document.querySelectorAll('.msg.mine:not(.sending)')].at(-1)?.querySelector('.sent-sticker img')", "the sticker to be sent");
+  await phone.click(".talk-box .round", "Stickers");
+  await phone.until("document.querySelectorAll('.sticker-grid > button').length === 2", "the saved sticker");
+  await sleep(500);
+  await shot("17-stickers");
+  phone.shell("input keyevent BACK");
+  await phone.until("document.querySelector('.stickers').hidden && location.hash.startsWith('#/chat/')", "the back button to close the stickers first");
+  step("a sticker made from a photo, drawn with a finger, sent and saved");
   await phone.go("/chats");
-  await phone.text("You said: Hi Bruno");
+  await phone.text("You: Sticker");
   await shot("12-chats");
   const before = heard.length;
   phone.shell("input keyevent HOME");

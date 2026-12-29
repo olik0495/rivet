@@ -114,9 +114,10 @@ Rivet also needs a system keyring, such as GNOME Keyring or KWallet. It won't st
 - Signed reads expire after about a minute, but only logins and changes use a stored single-use code. Storing one for every read would use up the daily write limit.
 - The Windows installer has no paid certificate, so SmartScreen warns about it.
 - Android updates are installed by hand. Google is extending [developer verification](https://developer.android.com/developer-verification) to apps shared outside Play, so check its rules before each Android release.
-- **Chat is encrypted between two accounts' keys**, which never change. Someone who steals an account's key can read its old chats, and a dishonest server could hand out a wrong public key without the app noticing. Moderators can't read chats.
+- **Chat is encrypted between two accounts' keys**, which never change. Someone who steals an account's key can read its old chats, and a dishonest server could hand out a wrong public key without the app noticing. Moderators can't read chats, or see stickers.
 - **Notifications on a phone can be 15 minutes late or more.** There is no push service: the phone asks the server every 15 minutes, the shortest time Android allows, and later when it is saving power. On a computer, Rivet has to be open.
-- Profile pictures are kept in the database, at most 48 KB each. There is no storage for larger files.
+- Profile pictures and stickers are kept in the database, at most 48 and 64 KB each. The free plan allows 500 MB per database, so one account can make 40 stickers a day and 250 in total. There is no storage for larger files.
+- Stickers don't move, and Rivet doesn't find the subject of a picture by itself: you draw around it. "Read" can't be turned off.
 - Hiding whom you follow hides the list and your name in other people's lists of followers. The numbers stay visible.
 - Chat and the green dots use one Durable Object (`backend/src/hub.rs`). The free plan allows it 100,000 requests a day. When it's unavailable, messages are still saved and show up on the next visit to Chats.
 - No iOS, macOS, push notifications or video uploads.

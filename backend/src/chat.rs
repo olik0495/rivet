@@ -10,7 +10,7 @@ use crate::{
 };
 use rivet_types::api::{Chat, Conversation, Message, NewMessage, PAGE_SIZE, Page, UserSummary};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use worker::Env;
 
 const MAX_CHATS: usize = 100;
@@ -65,7 +65,7 @@ fn message(row: Row) -> Message {
 }
 
 /// Everyone the viewer has written with, newest first.
-pub async fn list(db: &Db, me: &Viewer) -> Res<Page<Chat>> {
+pub async fn list(env: &Env, db: &Db, me: &Viewer) -> Res<Page<Chat>> {
     #[derive(Deserialize)]
     struct Listed {
         handle: String,
@@ -74,19 +74,25 @@ pub async fn list(db: &Db, me: &Viewer) -> Res<Page<Chat>> {
         public_key: String,
         can_chat: i64,
         unread: i64,
+        last_id: i64,
+        delivered_id: i64,
         id: Option<i64>,
         sender_id: Option<i64>,
         body: Option<String>,
         created_at: Option<i64>,
     }
     let sql = format!(
-        "SELECT u.handle, {SHOWN_NAME} AS display_name, {SHOWN_PICTURE} AS picture, u.public_key, {} AS can_chat, c.unread, m.id, m.sender_id, m.body, m.created_at \
+        "SELECT u.handle, {SHOWN_NAME} AS display_name, {SHOWN_PICTURE} AS picture, u.public_key, {} AS can_chat, c.unread, c.last_id, c.delivered_id, m.id, m.sender_id, m.body, m.created_at \
          FROM chats c JOIN users u ON u.id = c.peer_id LEFT JOIN messages m ON m.id = c.last_id \
          WHERE c.user_id = ?1 AND u.status < 2 AND NOT {} ORDER BY c.last_id DESC LIMIT {MAX_CHATS}",
         friends("u.id"),
         blocked("u.id")
     );
     let found: Vec<Listed> = db.all(&sql, &[V::I(me.id)]).await?;
+    // Asking for the list is how an app gets what came while it was closed.
+    if let Some(newest) = found.iter().filter(|c| c.unread > 0 && c.delivered_id < c.last_id).map(|c| c.last_id).max() {
+        Live(env).push(delivered(db, me.id, &me.handle, newest).await?).await;
+    }
     let items = found
         .into_iter()
         .map(|r| {
@@ -105,6 +111,24 @@ pub async fn list(db: &Db, me: &Viewer) -> Res<Page<Chat>> {
         })
         .collect();
     Ok(Page { items, next: None })
+}
+
+/// Notes that messages up to `newest` reached this user's app. Returns what to
+/// tell the people who sent them.
+pub async fn delivered(db: &Db, id: i64, handle: &str, newest: i64) -> Res<Vec<(i64, Value)>> {
+    #[derive(Deserialize)]
+    struct Got {
+        peer_id: i64,
+        delivered_id: i64,
+    }
+    let sql = format!(
+        "UPDATE chats SET delivered_id = last_id WHERE user_id = ?1 AND unread > 0 AND delivered_id < last_id \
+         AND last_id <= ?2 AND NOT {} RETURNING peer_id, delivered_id",
+        blocked("chats.peer_id")
+    );
+    let got: Vec<Got> = db.all(&sql, &[V::I(id), V::I(newest)]).await?;
+    let event = |g: Got| (g.peer_id, json!({ "type": "delivered", "handle": handle, "id": g.delivered_id }));
+    Ok(got.into_iter().map(event).collect())
 }
 
 /// People the viewer can start a chat with.
@@ -143,6 +167,18 @@ pub async fn open(db: &Db, me: &Viewer, handle: &str, cursor: Option<i64>) -> Re
     );
     let before = cursor.unwrap_or(1 << 53);
     let mut found: Vec<Row> = db.all(&sql, &[V::I(me.id.min(peer.id)), V::I(me.id.max(peer.id)), V::I(before)]).await?;
+    #[derive(Deserialize, Default)]
+    struct Seen {
+        delivered_id: i64,
+        read_id: i64,
+    }
+    let seen: Option<Seen> = db
+        .first(
+            "SELECT delivered_id, read_id FROM chats WHERE user_id = ?2 AND peer_id = ?1",
+            &[V::I(me.id), V::I(peer.id)],
+        )
+        .await?;
+    let seen = seen.unwrap_or_default();
     let more = found.len() > MESSAGES;
     found.truncate(MESSAGES);
     let next = more.then(|| found.last().map(|m| m.id)).flatten();
@@ -152,6 +188,8 @@ pub async fn open(db: &Db, me: &Viewer, handle: &str, cursor: Option<i64>) -> Re
         can_chat: peer.can_chat == 1,
         items: found.into_iter().map(message).collect(),
         next,
+        delivered: seen.delivered_id,
+        read: seen.read_id,
     })
 }
 
@@ -159,16 +197,19 @@ pub async fn send(env: &Env, db: &Db, me: &Viewer, handle: &str, new: NewMessage
     if !rivet_types::validate::sealed_message(&new.body) {
         return Err(ApiError::invalid("That message couldn't be read."));
     }
+    if new.sticker.as_ref().is_some_and(|id| !rivet_types::sticker::is_id(id)) {
+        return Err(ApiError::invalid("That sticker couldn't be read."));
+    }
     let peer = peer(db, me, handle).await?;
     let created_at = now();
     // Checked again inside the write, in case one of them just unfollowed.
     let insert = db.stmt(
         &format!(
-            "INSERT INTO messages (low_id, high_id, sender_id, body, created_at) \
-             SELECT MIN(?1, ?2), MAX(?1, ?2), ?1, ?3, ?4 WHERE {} RETURNING id",
+            "INSERT INTO messages (low_id, high_id, sender_id, body, created_at, sticker_id) \
+             SELECT MIN(?1, ?2), MAX(?1, ?2), ?1, ?3, ?4, ?5 WHERE {} RETURNING id",
             friends("?2")
         ),
-        &[V::I(me.id), V::I(peer.id), V::S(&new.body), V::I(created_at)],
+        &[V::I(me.id), V::I(peer.id), V::S(&new.body), V::I(created_at), V::O(new.sticker.as_deref())],
     )?;
     let own = db.stmt("SELECT display_name, public_key FROM users WHERE id = ?1", &[V::I(me.id)])?;
     let results = me.commit(db, vec![insert, own]).await?;
@@ -200,18 +241,35 @@ pub async fn send(env: &Env, db: &Db, me: &Viewer, handle: &str, new: NewMessage
     Ok(sent)
 }
 
-/// Clears the unread count, unless something newer than `seen` has come in.
+/// Notes how far the viewer has read, and tells the other person. The unread
+/// count stays when something newer than `seen` has come in.
 pub async fn read(env: &Env, db: &Db, me: &Viewer, handle: &str, seen: i64) -> Res<()> {
     let peer = peer(db, me, handle).await?;
-    me.commit(
-        db,
-        vec![db.stmt(
-            "UPDATE chats SET unread = 0 WHERE user_id = ?1 AND peer_id = ?2 AND last_id <= ?3 AND unread > 0",
-            &[V::I(me.id), V::I(peer.id), V::I(seen)],
-        )?],
-    )
-    .await?;
-    Live(env).push(vec![(me.id, json!({ "type": "read", "handle": peer.handle }))]).await;
+    let results = me
+        .commit(
+            db,
+            vec![db.stmt(
+                "UPDATE chats SET read_id = MAX(read_id, MIN(?3, last_id)), \
+                 delivered_id = MAX(delivered_id, MIN(?3, last_id)), \
+                 unread = CASE WHEN last_id <= ?3 THEN 0 ELSE unread END \
+                 WHERE user_id = ?1 AND peer_id = ?2 \
+                 AND (read_id < MIN(?3, last_id) OR (unread > 0 AND last_id <= ?3)) RETURNING read_id, unread",
+                &[V::I(me.id), V::I(peer.id), V::I(seen)],
+            )?],
+        )
+        .await?;
+    #[derive(Deserialize)]
+    struct Now {
+        read_id: i64,
+        unread: i64,
+    }
+    if let Some(now) = rows::<Now>(&results[0])?.into_iter().next() {
+        let mut events = vec![(peer.id, json!({ "type": "seen", "handle": me.handle, "id": now.read_id }))];
+        if now.unread == 0 {
+            events.push((me.id, json!({ "type": "read", "handle": peer.handle })));
+        }
+        Live(env).push(events).await;
+    }
     Ok(())
 }
 

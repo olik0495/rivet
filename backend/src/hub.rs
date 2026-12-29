@@ -100,8 +100,12 @@ impl DurableObject for Hub {
 
     async fn websocket_message(&self, socket: WebSocket, message: WebSocketIncomingMessage) -> Result<()> {
         #[derive(Deserialize)]
-        struct Typing {
-            typing: String,
+        #[serde(rename_all = "snake_case")]
+        enum Said {
+            /// Writing to this person.
+            Typing(String),
+            /// Messages up to this one have arrived.
+            Got(i64),
         }
         let Some(mut who) = who(&socket) else { return Ok(()) };
         let (count, since) = who.said;
@@ -111,7 +115,17 @@ impl DurableObject for Hub {
             return self.hang_up(&socket).await;
         }
         keep(&socket, &who)?;
-        let Ok(Typing { typing }) = serde_json::from_str(&text) else { return Ok(()) };
+        let typing = match serde_json::from_str(&text) {
+            Ok(Said::Typing(handle)) => handle,
+            Ok(Said::Got(newest)) if (1..1 << 53).contains(&newest) => {
+                if let Some(db) = self.db() {
+                    let events = crate::chat::delivered(&db, who.id, &who.handle, newest).await;
+                    events.unwrap_or_default().iter().for_each(|(id, event)| self.send(*id, event));
+                }
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
         if now() - who.typed < TYPING_SECONDS {
             return Ok(());
         }

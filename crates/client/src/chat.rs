@@ -21,18 +21,25 @@ fn cipher(me: &Keypair, other: &str) -> Option<XChaCha20Poly1305> {
     XChaCha20Poly1305::new_from_slice(key.as_slice()).ok()
 }
 
-/// Who wrote it to whom is part of what's checked, so a message can't be
-/// passed off as the other person's.
-fn context(from: &str, to: &str) -> String {
-    format!("{FORMAT}\n{from}\n{to}")
+/// What a sealed text is for. It's part of what's checked, so one kind can
+/// never be passed off as another.
+#[derive(Clone, Copy)]
+pub(crate) struct Purpose(&'static str);
+const TEXT: Purpose = Purpose(FORMAT);
+pub(crate) const STICKER: Purpose = Purpose("rivet-chat-sticker-v1");
+pub(crate) const SAVED: Purpose = Purpose("rivet-saved-sticker-v1");
+
+/// Who wrote it to whom is checked too, so a message can't be passed off as
+/// the other person's.
+fn context(Purpose(purpose): Purpose, from: &str, to: &str) -> String {
+    format!("{purpose}\n{from}\n{to}")
 }
 
-pub fn seal(me: &Keypair, to: &str, text: &str) -> Result<String, ClientError> {
-    let text = validate::message(text).map_err(|m| ClientError::new("invalid", m))?;
+pub(crate) fn lock(me: &Keypair, to: &str, purpose: Purpose, text: &str) -> Result<String, ClientError> {
     let failed = || ClientError::new("chat", "The message couldn't be encrypted.");
     let mut nonce = [0u8; NONCE];
     getrandom::fill(&mut nonce).map_err(|_| failed())?;
-    let aad = context(&me.public_key(), to);
+    let aad = context(purpose, &me.public_key(), to);
     let sealed = cipher(me, to)
         .ok_or_else(failed)?
         .encrypt(&nonce.into(), Payload { msg: text.as_bytes(), aad: aad.as_bytes() })
@@ -40,17 +47,26 @@ pub fn seal(me: &Keypair, to: &str, text: &str) -> Result<String, ClientError> {
     Ok(signing::encode(&[nonce.as_slice(), &sealed].concat()))
 }
 
-/// The text of a message, or nothing when it can't be read. `mine` says
-/// whether this account sent it.
-pub fn open(me: &Keypair, other: &str, mine: bool, body: &str) -> Option<String> {
+pub(crate) fn unlock(me: &Keypair, other: &str, mine: bool, purpose: Purpose, body: &str) -> Option<String> {
     let sealed = signing::decode_any(body)?;
     let (nonce, sealed) = sealed.split_at_checked(NONCE)?;
     let nonce: [u8; NONCE] = nonce.try_into().ok()?;
     let own = me.public_key();
-    let aad = if mine { context(&own, other) } else { context(other, &own) };
+    let aad = if mine { context(purpose, &own, other) } else { context(purpose, other, &own) };
     let text = cipher(me, other)?.decrypt(&nonce.into(), Payload { msg: sealed, aad: aad.as_bytes() }).ok()?;
+    String::from_utf8(text).ok()
+}
+
+pub fn seal(me: &Keypair, to: &str, text: &str) -> Result<String, ClientError> {
+    let text = validate::message(text).map_err(|m| ClientError::new("invalid", m))?;
+    lock(me, to, TEXT, &text)
+}
+
+/// The text of a message, or nothing when it can't be read. `mine` says
+/// whether this account sent it.
+pub fn open(me: &Keypair, other: &str, mine: bool, body: &str) -> Option<String> {
     // Checked again here: the server can't, and the other app might not have.
-    validate::message(&String::from_utf8(text).ok()?).ok()
+    validate::message(&unlock(me, other, mine, TEXT, body)?).ok()
 }
 
 #[cfg(test)]

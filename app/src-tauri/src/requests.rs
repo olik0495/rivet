@@ -31,6 +31,7 @@ pub enum Read {
     Reports { cursor: Option<i64> },
     Friends { cursor: Option<i64> },
     Chats,
+    Stickers,
     Chat { handle: String, cursor: Option<i64> },
 }
 
@@ -138,6 +139,7 @@ impl Read {
             Read::Reports { cursor } => page("/v1/admin/reports".into(), *cursor),
             Read::Friends { cursor } => page("/v1/friends".into(), *cursor),
             Read::Chats => "/v1/chats".into(),
+            Read::Stickers => "/v1/stickers".into(),
             Read::Chat { handle, cursor } => page(format!("/v1/chats/{}", seg(handle)), *cursor),
         }
     }

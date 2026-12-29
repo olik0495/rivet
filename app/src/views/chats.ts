@@ -5,6 +5,7 @@ import { avatar, clock, day, fullTime, number, rich, time } from "../format";
 import { clearUnread, file, inbox, isOnline, refreshInbox, talk, watching } from "../live";
 import { arrive, empty, failure, skeleton, staleNote } from "../list";
 import { block } from "../post";
+import { keep, openSticker, sticker, stickerPanel } from "../stickers";
 import { back, go, type View } from "../router";
 import type { Chat, ChatMessage, Conversation, LiveEvent, Page, User } from "../types";
 
@@ -16,7 +17,7 @@ function listening(on: Record<string, (detail: never) => void>, showing?: () => 
   return { enter, leave: () => { entries.forEach(([name, run]) => document.removeEventListener(name, run)); gone?.(); } };
 }
 
-const preview = (chat: Chat) => !chat.last ? "Message deleted" : chat.last.text === null ? "Can't be shown" : `${chat.last.mine ? "You: " : ""}${chat.last.text}`;
+const preview = (chat: Chat) => !chat.last ? "Message deleted" : chat.last.text === null && !chat.last.sticker ? "Can't be shown" : `${chat.last.mine ? "You: " : ""}${chat.last.text ?? "Sticker"}`;
 
 function chatRow(chat: Chat): HTMLElement {
   return h("div", { class: `user chat-row${chat.unread ? " unread" : ""}`, "data-author": chat.user.handle }, avatar(chat.user),
@@ -63,6 +64,7 @@ export function chat(handle: string): View {
   let loading = false;
   let showing = true;
   let pending = 0; // ids of messages on their way are negative
+  let [delivered, seenByThem] = [0, 0]; // the newest messages that reached them, and that they read
 
   const status = h("small", { role: "status" });
   const who = h("a", { class: "who", href: `#/u/${handle}` });
@@ -78,10 +80,21 @@ export function chat(handle: string): View {
   const text = h("textarea", { rows: 1, placeholder: "Message", "aria-label": `Message to @${handle}`, maxlength: 4000 });
   const error = h("p", { class: "error", role: "alert" });
   const send = h("button", { class: "button", type: "submit", "aria-label": "Send", disabled: true }, icon("send"));
-  const form = h("form", { class: "quick talk-box", onsubmit: (e: Event) => { e.preventDefault(); void submit(); } }, text, send, error);
+  const panel = stickerPanel((reference) => { if (matchMedia("(hover: none)").matches) openPanel(false); void put({ text: null, sticker: reference }); });
+  const pick = h("button", { class: "round", type: "button", "aria-label": "Stickers", "aria-expanded": "false", onclick: () => openPanel(!!panel.hidden) }, icon("sticker"));
+  const openPanel = (on: boolean) => {
+    const low = atEnd();
+    panel.toggle(on);
+    pick.setAttribute("aria-expanded", String(on));
+    if (on) text.blur();
+    if (low) requestAnimationFrame(() => toEnd(false));
+  };
+  panel.addEventListener("rivet:close", () => openPanel(false));
+  panel.addEventListener("keydown", (e) => { if (e.key === "Escape") { openPanel(false); pick.focus(); } });
+  const form = h("form", { class: "quick talk-box", onsubmit: (e: Event) => { e.preventDefault(); void submit(); } }, pick, text, send, error);
   const closed = h("p", { class: "talk-closed", hidden: true }, "You can chat again when you follow each other.");
   const node = h("div", { class: "page talk" },
-    h("header", { class: "bar" }, h("button", { class: "round", "aria-label": "Back", onclick: back }, icon("back")), who, more), box, form, closed);
+    h("header", { class: "bar" }, h("button", { class: "round", "aria-label": "Back", onclick: back }, icon("back")), who, more), box, form, panel, closed);
 
   const drawWho = () => who.replaceChildren(avatar(user), h("div", null, h("h1", null, user.display_name), status));
   let typingUntil: ReturnType<typeof setTimeout> | undefined;
@@ -105,7 +118,8 @@ export function chat(handle: string): View {
   function options(anchor: HTMLElement, message: ChatMessage): void {
     const items: MenuItem[] = [];
     if (message.text) items.push({ label: "Copy text", run: () => void navigator.clipboard.writeText(message.text!).then(() => toast("Copied."), () => toast("Copying isn't available.")) });
-    if (drawn.get(message.id)?.classList.contains("failed")) items.push({ label: "Try again", run: () => { error.textContent = ""; void deliver(message.id, message.text!); } });
+    if (drawn.get(message.id)?.classList.contains("failed")) items.push({ label: "Try again", run: () => { error.textContent = ""; void deliver(message); } });
+    if (message.sticker && message.id > 0 && !message.mine) items.push({ label: "Save sticker", run: () => void keep(message.sticker!) });
     if (message.mine && message.id > 0)
       items.push({ label: "Unsend", danger: true, run: async () => {
         try { await write({ kind: "unsend", id: message.id }); remove(message.id); void refreshInbox(); } catch (e) { toast(asError(e).message); }
@@ -115,6 +129,10 @@ export function chat(handle: string): View {
 
   function line(message: ChatMessage): HTMLElement {
     const button = h("button", { class: "round", "aria-label": "Message options", onclick: () => options(button, message) }, icon("more"));
+    if (message.sticker) {
+      const open = h("button", { class: "bubble sent-sticker", title: fullTime(message.created_at), "aria-label": "Open sticker", onclick: () => openSticker(message.sticker!) }, sticker(message.sticker));
+      return h("div", { class: `msg${message.mine ? " mine" : ""}`, "data-message": message.id }, open, button);
+    }
     const bubble = h("div", { class: "bubble", title: fullTime(message.created_at) }, message.text === null ? h("em", null, "This message can't be shown.") : rich(message.text));
     // Three emoji or fewer stand on their own.
     if (message.text && /^(?:\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|\p{Emoji_Modifier})*\s*){1,3}$/u.test(message.text)) bubble.classList.add("big");
@@ -125,6 +143,8 @@ export function chat(handle: string): View {
 
   /** Puts day and time marks, and the corners of grouped bubbles, right. */
   function arrange(): void {
+    const newest = [...messages].reverse().find((m) => m.mine && m.id > 0);
+    const state = (m: ChatMessage) => m !== newest ? "" : ` · ${m.id <= seenByThem ? "Read" : m.id <= delivered ? "Delivered" : "Sent"}`;
     lines.querySelectorAll(".day, .stamp").forEach((el) => el.remove());
     messages.forEach((m, i) => {
       const el = drawn.get(m.id)!;
@@ -132,7 +152,7 @@ export function chat(handle: string): View {
       if (!before || day(before.created_at) !== day(m.created_at)) el.before(h("div", { class: "day" }, day(m.created_at)));
       el.classList.toggle("joined", near(before, m));
       el.classList.toggle("joins", near(m, after));
-      if (!near(m, after)) el.after(h("div", { class: `stamp${m.mine ? " mine" : ""}` }, el.classList.contains("sending") ? "Sending…" : el.classList.contains("failed") ? "Not sent" : clock(m.created_at)));
+      if (!near(m, after)) el.after(h("div", { class: `stamp${m.mine ? " mine" : ""}` }, el.classList.contains("sending") ? "Sending…" : el.classList.contains("failed") ? "Not sent" : `${clock(m.created_at)}${state(m)}`));
     });
     lines.querySelector(".state")?.remove();
     if (!messages.length && !loading) lines.append(empty(`Say hi to ${user.display_name}`, "Only the two of you can read this chat."));
@@ -159,6 +179,13 @@ export function chat(handle: string): View {
     arrange();
   }
 
+  /** The other person's app has everything up to one message, and they read up to another. */
+  function reached(there: number, read: number): void {
+    if (there <= delivered && read <= seenByThem) return;
+    [delivered, seenByThem] = [Math.max(delivered, there, read), Math.max(seenByThem, read)];
+    arrange();
+  }
+
   /** The server has it: the bubble gets its real id. */
   function settle(id: number, sent: ChatMessage): void {
     const el = drawn.get(id);
@@ -173,13 +200,14 @@ export function chat(handle: string): View {
     arrange();
   }
 
-  async function deliver(id: number, body: string): Promise<void> {
+  async function deliver(message: ChatMessage): Promise<void> {
+    const id = message.id;
     const el = drawn.get(id)!;
     el.classList.remove("failed");
     el.classList.add("sending");
     arrange();
     try {
-      const sent = await sendMessage(handle, body);
+      const sent = await sendMessage(handle, message);
       settle(id, sent);
       file(user, sent);
     } catch (e) {
@@ -187,7 +215,7 @@ export function chat(handle: string): View {
       el.classList.remove("sending");
       el.classList.add("failed");
       arrange();
-      error.replaceChildren(`${asError(e).message} `, h("button", { class: "link", type: "button", onclick: () => { error.textContent = ""; void deliver(id, body); } }, "Try again"));
+      error.replaceChildren(`${asError(e).message} `, h("button", { class: "link", type: "button", onclick: () => { error.textContent = ""; void deliver(message); } }, "Try again"));
       if (asError(e).code === "not_friends") allow(false);
     }
   }
@@ -198,9 +226,13 @@ export function chat(handle: string): View {
     text.value = "";
     update();
     text.focus();
-    const id = --pending;
-    add({ id, mine: true, text: body, created_at: Date.now() / 1000 });
-    await deliver(id, body);
+    await put({ text: body });
+  }
+
+  async function put(content: Pick<ChatMessage, "text" | "sticker">): Promise<void> {
+    const message: ChatMessage = { id: --pending, mine: true, created_at: Date.now() / 1000, ...content };
+    add(message);
+    await deliver(message);
   }
 
   let told = 0;
@@ -217,7 +249,9 @@ export function chat(handle: string): View {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(hover: hover)").matches) { e.preventDefault(); form.requestSubmit(); }
   });
 
-  const allow = (on: boolean) => { form.hidden = !on; closed.hidden = on; };
+  text.addEventListener("focus", () => { if (matchMedia("(hover: none)").matches) openPanel(false); });
+
+  const allow = (on: boolean) => { form.hidden = !on; if (!on) openPanel(false); closed.hidden = on; };
 
   let seeing: ReturnType<typeof setTimeout> | undefined;
   /** Marks the chat as read once its newest message has been on screen. */
@@ -264,6 +298,7 @@ export function chat(handle: string): View {
       loading = false;
       user = loaded.data.user;
       drawWho(); drawStatus(); allow(loaded.data.can_chat);
+      reached(loaded.data.delivered ?? 0, loaded.data.read ?? 0);
       if (quiet) {
         // Only what was missed while the connection was gone: messages taken back, and new ones.
         const there = new Set(loaded.data.items.map((m) => m.id));
@@ -302,18 +337,24 @@ export function chat(handle: string): View {
       if (e.user.handle !== handle) return;
       if (e.message.mine) {
         // Our own message can come back this way before the answer to sending it does.
-        const own = messages.find((m) => m.id < 0 && m.text === e.message.text && drawn.get(m.id)!.classList.contains("sending"));
+        const own = messages.find((m) => m.id < 0 && m.text === e.message.text && (m.sticker ?? null) === (e.message.sticker ?? null) && drawn.get(m.id)!.classList.contains("sending"));
         if (own) { settle(own.id, e.message); return; }
-      } else showTyping(false);
+      } else {
+        showTyping(false);
+        reached(0, e.message.id - 1); // whoever answers has read what came before
+      }
       add(e.message);
       seen();
     }) as never,
     unsent: ((e: { handle: string; id: number }) => { if (e.handle === handle) remove(e.id); }) as never,
+    delivered: ((e: { handle: string; id: number }) => { if (e.handle === handle) reached(e.id, 0); }) as never,
+    seen: ((e: { handle: string; id: number }) => { if (e.handle === handle) reached(0, e.id); }) as never,
     typing: ((from: string) => { if (from === handle) showTyping(true); }) as never,
     presence: ((from: string) => { if (from === handle) drawStatus(); }) as never,
     hello: () => void load(true),
     inbox: seen,
     visible: seen,
+    stickers: () => panel.draw(),
   }, () => { showing = true; talk.handle = handle; drawStatus(); if (messages.length) { toEnd(false); void load(true); } }, () => { showing = false; talk.handle = null; showTyping(false); clearTimeout(seeing); });
   // The keyboard of a phone makes the screen smaller: keep the last message in view.
   new ResizeObserver(() => { if (showing && !loading) toEnd(false); }).observe(form);

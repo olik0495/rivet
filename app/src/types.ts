@@ -20,16 +20,16 @@ export interface Report {
   subject_suspended: boolean; post_id: number | null; post_body: string | null; post_media: string | null;
 }
 /** `text` is null when it can't be read. Messages on their way have ids below zero. */
-export interface ChatMessage { id: number; mine: boolean; text: string | null; created_at: number }
+export interface ChatMessage { id: number; mine: boolean; text: string | null; /** The reference of a sticker. */ sticker?: string | null; created_at: number }
 export interface Chat { user: User; can_chat: boolean; unread: number; last: ChatMessage | null }
-export interface Conversation { user: User; can_chat: boolean; items: ChatMessage[]; next: number | null }
+export interface Conversation { user: User; can_chat: boolean; items: ChatMessage[]; next: number | null; /** The newest message that reached them, and the newest they read. */ delivered?: number; read?: number }
 export type LiveEvent =
   | { type: "hello"; online: string[] }
   | { type: "offline" }
   | { type: "presence"; handle: string; online: boolean }
   | { type: "typing" | "read"; handle: string }
   | { type: "message"; user: User; message: ChatMessage }
-  | { type: "unsent"; handle: string; id: number };
+  | { type: "unsent" | "delivered" | "seen"; handle: string; id: number };
 export interface Info { version: string; debug: boolean; mobile: boolean; server: string; repo_url: string; releases_url: string }
 export interface Update { version: string; notes: string; url: string | null }
 export interface AppError { code: string; message: string }
@@ -38,7 +38,7 @@ export type Tab = "posts" | "replies" | "clips";
 type Cursor = { cursor?: number | null };
 export type Read =
   | ({ kind: "home" | "recent" | "popular" | "clips" | "blocks" | "reports" | "friends" } & Cursor)
-  | { kind: "chats" }
+  | { kind: "chats" | "stickers" }
   | ({ kind: "chat"; handle: string } & Cursor)
   | { kind: "thread"; id: number }
   | ({ kind: "replies"; id: number } & Cursor)

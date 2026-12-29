@@ -13,6 +13,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use rivet_types::{
     picture,
     signing::{self, HEADER_KEY, HEADER_NONCE, HEADER_SIGNATURE, HEADER_TIMESTAMP, NONCE_BYTES},
+    sticker,
 };
 use serde::Deserialize;
 use sha2::Sha256;
@@ -39,8 +40,9 @@ pub struct Incoming {
 }
 
 const MAX_BODY: usize = 8 * 1024;
-/// Only profile pictures need more room.
+/// Only profile pictures and stickers need more room.
 const MAX_PICTURE_BODY: usize = picture::MAX_TEXT + 64;
+const MAX_STICKER_BODY: usize = sticker::MAX_TEXT + 1024;
 
 /// One IPv6 customer usually controls a whole /64, so that counts as one
 /// address. Otherwise they could dodge every limit by switching addresses.
@@ -83,7 +85,11 @@ impl Incoming {
         };
         let method = req.method().to_string();
         let path = url.path().trim_matches('/').to_owned();
-        let max = if path == "v1/me/picture" { MAX_PICTURE_BODY } else { MAX_BODY };
+        let max = match path.as_str() {
+            "v1/me/picture" => MAX_PICTURE_BODY,
+            "v1/stickers" => MAX_STICKER_BODY,
+            _ => MAX_BODY,
+        };
         let body = if method == "GET" { Vec::new() } else { read_body(req, max).await? };
         let path_and_query = match url.query() {
             Some(q) => format!("{}?{q}", url.path()),

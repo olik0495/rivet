@@ -5,6 +5,7 @@ pub mod keyfile;
 mod keys;
 mod live;
 pub mod password;
+pub mod sticker;
 
 pub use api::{ApiClient, ClientError, Reply, derive, http_builder};
 pub use keys::Keypair;

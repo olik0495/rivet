@@ -1,7 +1,7 @@
 //! Runs against a real Worker with a real local D1 database.
 #![allow(clippy::unwrap_used)]
-use rivet_client::{ApiClient, Keypair, Live, Reply, chat};
-use rivet_types::api::*;
+use rivet_client::{ApiClient, Keypair, Live, Reply, chat, sticker::Sticker};
+use rivet_types::{api::*, sticker};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -287,6 +287,23 @@ impl User {
         let body = chat::seal(&self.key, &to.key.public_key(), text).unwrap();
         self.send("POST", &format!("/v1/chats/{}", to.handle), json!({ "body": body })).await
     }
+    async fn talk_with(&self, other: &User) -> Conversation {
+        self.get(&format!("/v1/chats/{}", other.handle)).await
+    }
+    async fn read_up_to(&self, other: &User, last: i64) {
+        let _: Done = self.send("PUT", &format!("/v1/chats/{}/read", other.handle), json!({ "last": last })).await;
+    }
+    async fn make_sticker(&self, shade: u8) -> Sticker {
+        let (made, data) = Sticker::make(&sticker::sample(shade)).unwrap();
+        let _: Done = self
+            .send("POST", "/v1/stickers", json!({ "data": data, "body": made.seal_for_me(&self.key).unwrap() }))
+            .await;
+        made
+    }
+    async fn stickers(&self) -> Vec<Sticker> {
+        let saved: Page<SavedSticker> = self.get("/v1/stickers").await;
+        saved.items.iter().map(|s| Sticker::from_collection(&self.key, &s.body).unwrap()).collect()
+    }
     async fn chats(&self) -> Vec<Chat> {
         self.get::<Page<Chat>>("/v1/chats").await.items
     }
@@ -417,6 +434,133 @@ async fn messages_and_typing_arrive_live() {
     assert_eq!(event(&mut other, "hello").await["online"], json!([]));
     let heard = tokio::time::timeout(std::time::Duration::from_millis(300), other.next()).await;
     assert!(heard.is_err(), "a stranger heard {heard:?}");
+}
+
+#[tokio::test]
+async fn senders_see_delivered_and_read() {
+    let (ada, bob, eve) = (user("ada").await, user("bob").await, user("eve").await);
+    befriend(&ada, &bob).await;
+    let mut a = ada.live().await;
+    event(&mut a, "hello").await;
+    let status = async || {
+        let talk = ada.talk_with(&bob).await;
+        (talk.delivered, talk.read)
+    };
+
+    // Bob's app is closed. It gets the messages when it asks for the chat list.
+    let first = ada.write_to(&bob, "one").await;
+    let second = ada.write_to(&bob, "two").await;
+    assert_eq!(status().await, (0, 0));
+    bob.chats().await;
+    let told = event(&mut a, "delivered").await;
+    assert_eq!((&told["handle"], &told["id"]), (&json!(bob.handle), &json!(second.id)));
+    assert_eq!(status().await, (second.id, 0));
+
+    // An open app says so itself. That can't be claimed for someone else.
+    let (mut b, mut other) = (bob.live().await, eve.live().await);
+    event(&mut b, "hello").await;
+    let third = ada.write_to(&bob, "three").await;
+    assert!(other.say(&json!({ "got": third.id }).to_string()).await);
+    event(&mut other, "hello").await;
+    assert_eq!(status().await, (second.id, 0));
+    event(&mut b, "message").await;
+    assert!(b.say(&json!({ "got": third.id }).to_string()).await);
+    assert_eq!(event(&mut a, "delivered").await["id"], json!(third.id));
+
+    // Reading part of it, then all of it, and never backwards or beyond the end.
+    bob.read_up_to(&ada, first.id).await;
+    assert_eq!(event(&mut a, "seen").await["id"], json!(first.id));
+    assert_eq!((status().await, bob.chats().await[0].unread), ((third.id, first.id), 3));
+    bob.read_up_to(&ada, 1 << 50).await;
+    assert_eq!(event(&mut a, "seen").await["id"], json!(third.id));
+    bob.read_up_to(&ada, first.id).await;
+    assert_eq!(status().await, (third.id, third.id));
+    let quiet = tokio::time::timeout(std::time::Duration::from_millis(800), event(&mut a, "seen")).await;
+    assert!(quiet.is_err(), "nothing new was read");
+
+    // Whoever answers has read what came before.
+    let fourth = ada.write_to(&bob, "four").await;
+    let answer = bob.write_to(&ada, "yes").await;
+    assert_eq!(status().await, (fourth.id, fourth.id));
+    assert!(bob.talk_with(&ada).await.read < answer.id, "Ada hasn't opened it");
+
+    // After blocking, nothing is reported any more.
+    ada.write_to(&bob, "five").await;
+    let _: Toggled = bob.act("PUT", &format!("/v1/users/{}/block", ada.handle)).await;
+    assert!(b.say(&json!({ "got": 1i64 << 50 }).to_string()).await);
+    bob.chats().await;
+    let quiet = tokio::time::timeout(std::time::Duration::from_millis(800), event(&mut a, "delivered")).await;
+    assert!(quiet.is_err());
+}
+
+#[tokio::test]
+async fn stickers_can_be_made_sent_and_saved() {
+    let (ada, bob) = (user("ada").await, user("bob").await);
+    befriend(&ada, &bob).await;
+    let one = ada.make_sticker(1).await;
+    let two = ada.make_sticker(2).await;
+    assert_eq!(ada.stickers().await.len(), 2);
+    assert!(bob.stickers().await.is_empty());
+
+    // Bob finds it in the chat, opens it and keeps it.
+    let body = one.seal(&ada.key, &bob.key.public_key()).unwrap();
+    let to_bob = format!("/v1/chats/{}", bob.handle);
+    let _: Message = ada.send("POST", &to_bob, json!({ "body": body, "sticker": one.id })).await;
+    let talk = bob.talk_with(&ada).await;
+    let got = Sticker::from_message(&bob.key, &talk.public_key, false, &talk.items[0].body).unwrap();
+    let path = format!("/v1/stickers/{}", got.id);
+    let data = bob.get::<StickerData>(&path).await.data;
+    assert_eq!(got.open(&data).as_deref(), Some(sticker::sample(1).as_slice()));
+    let keep = json!({ "body": got.seal_for_me(&bob.key).unwrap() });
+    for _ in 0..2 {
+        let _: Done = bob.send("PUT", &format!("{path}/saved"), keep.clone()).await;
+    }
+    assert_eq!(bob.stickers().await, vec![one.clone()]);
+
+    // Everyone only changes their own collection.
+    let _: Done = ada.act("DELETE", &format!("{path}/saved")).await;
+    assert_eq!((ada.stickers().await, bob.stickers().await), (vec![two.clone()], vec![one.clone()]));
+
+    let missing = sticker::id_of("nothing");
+    assert_eq!(bob.fails("GET", &format!("/v1/stickers/{missing}"), None).await, "not_found");
+    assert_eq!(bob.fails("GET", "/v1/stickers/x", None).await, "not_found");
+    assert_eq!(bob.fails("PUT", &format!("/v1/stickers/{missing}/saved"), Some(keep.clone())).await, "not_found");
+    assert_eq!(bob.fails("PUT", &format!("{path}/saved"), Some(json!({ "body": "key" }))).await, "invalid");
+    for bad in [json!({ "data": "<svg>", "body": keep["body"] }), json!({ "data": data, "body": "" })] {
+        assert_eq!(bob.fails("POST", "/v1/stickers", Some(bad)).await, "invalid");
+    }
+    let huge = json!({ "data": "A".repeat(sticker::MAX_TEXT + 1100), "body": keep["body"] });
+    assert_eq!(bob.fails("POST", "/v1/stickers", Some(huge)).await, "too_large");
+    let bad = json!({ "body": talk.items[0].body, "sticker": "../x" });
+    assert_eq!(ada.fails("POST", &to_bob, Some(bad)).await, "invalid");
+    // Someone else's sticker can't be uploaded again under a new owner.
+    let copy = json!({ "data": data, "body": keep["body"] });
+    assert_eq!(bob.fails("POST", "/v1/stickers", Some(copy)).await, "sticker_limited");
+
+    // The largest sticker fits, and the maker's stickers go with the account.
+    let (large, data) = Sticker::make(&vec![7; sticker::MAX_BYTES]).unwrap();
+    let new = json!({ "data": data, "body": large.seal_for_me(&bob.key).unwrap() });
+    let _: Done = bob.send("POST", "/v1/stickers", new).await;
+    let _: Done = ada.send("DELETE", "/v1/me", json!({ "confirm_handle": ada.handle })).await;
+    assert_eq!(bob.stickers().await, [large]);
+    assert_eq!(bob.fails("GET", &path, None).await, "not_found");
+}
+
+#[tokio::test]
+async fn sticker_making_has_a_daily_limit() {
+    let ada = user("ada").await;
+    let mut refused = None;
+    for n in 0..41 {
+        let (made, data) = Sticker::make(&sticker::sample(n)).unwrap();
+        let new = json!({ "data": data, "body": made.seal_for_me(&ada.key).unwrap() });
+        let answer = ada.raw("POST", "/v1/stickers", Some(new)).await;
+        if answer.parse::<Done>().is_err() {
+            refused = Some((n, code(&answer)));
+            break;
+        }
+    }
+    assert_eq!(refused, Some((40, "sticker_limited".into())));
+    assert_eq!(ada.stickers().await.len(), 40);
 }
 
 #[tokio::test]
@@ -935,7 +1079,17 @@ async fn costs_stay_within_budget() {
     let to_bob = format!("/v1/chats/{}", bob.handle);
     report.push(("message", cost(&ada.raw("POST", &to_bob, Some(json!({ "body": body }))).await), 60, 8));
     report.push(("chat", cost(&bob.raw("GET", &format!("/v1/chats/{}", ada.handle), None).await), 120, 0));
+    // The first time, it notes that the message was delivered.
+    report.push(("chats, new message", cost(&bob.raw("GET", "/v1/chats", None).await), 80, 1));
     report.push(("chats", cost(&bob.raw("GET", "/v1/chats", None).await), 60, 0));
+    let (made, data) = Sticker::make(&sticker::sample(1)).unwrap();
+    let new = json!({ "data": data, "body": made.seal_for_me(&ada.key).unwrap() });
+    report.push(("new sticker", cost(&ada.raw("POST", "/v1/stickers", Some(new)).await), 40, 9));
+    report.push(("stickers", cost(&ada.raw("GET", "/v1/stickers", None).await), 10, 0));
+    report.push(("sticker", cost(&bob.raw("GET", &format!("/v1/stickers/{}", made.id), None).await), 10, 0));
+    let body = made.seal(&ada.key, &bob.key.public_key()).unwrap();
+    let sent = ada.raw("POST", &to_bob, Some(json!({ "body": body, "sticker": made.id }))).await;
+    report.push(("send sticker", cost(&sent), 60, 9));
     let face = json!({ "jpeg": rivet_types::picture::encode(&rivet_types::picture::sample(1)) });
     report.push(("new picture", cost(&ada.raw("PUT", "/v1/me/picture", Some(face)).await), 60, 6));
     let face = ada.get::<Me>("/v1/me").await.picture.unwrap();

@@ -11,6 +11,8 @@ use tokio::sync::{Mutex, mpsc};
 const PING: Duration = Duration::from_secs(50);
 const SILENCE: Duration = Duration::from_secs(75);
 const LONGEST_WAIT: u64 = 120;
+/// Messages often come in groups. One "got it" covers all of them.
+const GATHER: Duration = Duration::from_millis(1200);
 
 struct Running {
     task: JoinHandle<()>,
@@ -68,6 +70,8 @@ async fn keep_open(app: AppHandle, key: Keypair, events: Channel<Value>, mut hea
         let ended = match state.api.live(&key).await {
             Ok(mut line) => {
                 let mut heard = Instant::now();
+                // The newest message that arrived, and when to say so.
+                let mut got: Option<(i64, tokio::time::Instant)> = None;
                 let mut tick = tokio::time::interval_at((heard + PING).into(), PING);
                 loop {
                     tokio::select! {
@@ -77,6 +81,10 @@ async fn keep_open(app: AppHandle, key: Keypair, events: Channel<Value>, mut hea
                                 heard = Instant::now();
                                 let Ok(mut event) = serde_json::from_str::<Value>(&text) else { continue };
                                 chats::read_event(&state, &key, &mut event);
+                                if let (Some(id), Some(false)) = (event["message"]["id"].as_i64(), event["message"]["mine"].as_bool()) {
+                                    let due = got.map_or_else(|| tokio::time::Instant::now() + GATHER, |(_, due)| due);
+                                    got = Some((id, due));
+                                }
                                 if !tell(event) {
                                     line.close().await;
                                     return;
@@ -87,6 +95,13 @@ async fn keep_open(app: AppHandle, key: Keypair, events: Channel<Value>, mut hea
                             Some(text) => if !line.say(&text).await { break None },
                             None => { line.close().await; return }
                         },
+                        () = async { match got {
+                            Some((_, due)) => tokio::time::sleep_until(due).await,
+                            None => std::future::pending().await,
+                        } } => {
+                            let Some((id, _)) = got.take() else { continue };
+                            if !line.say(&json!({ "got": id }).to_string()).await { break None }
+                        }
                         _ = tick.tick() => {
                             if heard.elapsed() > SILENCE || !line.say("ping").await { break None }
                         }

@@ -503,6 +503,8 @@ pub async fn delete(env: &Env, db: &Db, me: &Viewer, confirm: DeleteAccount) -> 
             db.stmt("DELETE FROM chats WHERE user_id = ?1", &id())?,
             db.stmt("DELETE FROM pictures WHERE user_id = ?1", &id())?,
             db.stmt("DELETE FROM notify_tokens WHERE user_id = ?1", &id())?,
+            db.stmt("DELETE FROM saved_stickers WHERE user_id = ?1", &id())?,
+            db.stmt("DELETE FROM stickers WHERE maker_id = ?1", &id())?,
             db.stmt("UPDATE reports SET detail = '' WHERE reporter_id = ?1", &id())?,
             db.stmt(
                 "INSERT OR IGNORE INTO retired_handles (handle_hash) VALUES (?1)",

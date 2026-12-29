@@ -1,7 +1,7 @@
 //! Turns encrypted chat messages into text for the interface, and back. Saved
 //! copies stay encrypted: only what's on screen is ever readable.
 use crate::{Res, State, requests::Read};
-use rivet_client::{ClientError, Keypair, chat};
+use rivet_client::{ClientError, Keypair, chat, sticker::Sticker};
 use rivet_types::api::{Conversation, Message, NewMessage};
 use serde_json::{Value, json};
 use std::{collections::HashMap, sync::Mutex};
@@ -22,11 +22,16 @@ impl Peers {
     }
 }
 
-/// `text` is null when a message can't be read.
+/// A message is text or a sticker. Both are null when it can't be read.
 fn shown(key: &Keypair, peer: &str, public_key: &str, message: &Value) -> Value {
     let mine = message["from"].as_str() != Some(peer);
-    let text = message["body"].as_str().and_then(|body| chat::open(key, public_key, mine, body));
-    json!({ "id": message["id"], "mine": mine, "text": text, "created_at": message["created_at"] })
+    let body = message["body"].as_str().unwrap_or_default();
+    let text = chat::open(key, public_key, mine, body);
+    let sticker = match text {
+        Some(_) => None,
+        None => Sticker::from_message(key, public_key, mine, body).map(|s| s.to_string()),
+    };
+    json!({ "id": message["id"], "mine": mine, "text": text, "sticker": sticker, "created_at": message["created_at"] })
 }
 
 /// Reads the messages in one chat or one row of the chat list.
@@ -58,6 +63,12 @@ pub fn read_answer(state: &State, key: &Keypair, request: &Read, data: &mut Valu
                 unlock(state, key, entry);
             }
         }
+        Read::Stickers => {
+            for entry in data["items"].as_array_mut().into_iter().flatten() {
+                let saved = entry["body"].as_str().and_then(|body| Sticker::from_collection(key, body));
+                *entry = json!(saved.map(|s| s.to_string()));
+            }
+        }
         _ => {}
     }
 }
@@ -69,7 +80,12 @@ pub fn read_event(state: &State, key: &Keypair, event: &mut Value) {
 }
 
 #[tauri::command]
-pub async fn send_message(state: tauri::State<'_, State>, handle: String, text: String) -> Res<Value> {
+pub async fn send_message(
+    state: tauri::State<'_, State>,
+    handle: String,
+    text: Option<String>,
+    sticker: Option<String>,
+) -> Res<Value> {
     let key = state.key().await?;
     let handle = rivet_types::validate::handle(&handle).map_err(|m| ClientError::new("invalid", m))?;
     let path = format!("/v1/chats/{handle}");
@@ -81,7 +97,14 @@ pub async fn send_message(state: tauri::State<'_, State>, handle: String, text: 
             talk.public_key
         }
     };
-    let body = chat::seal(&key, &public_key, &text)?;
-    let sent: Message = state.api.call(&key, "POST", &path, Some(&NewMessage { body })).await?;
+    let new = match sticker {
+        Some(reference) => {
+            let sticker =
+                Sticker::parse(&reference).ok_or_else(|| ClientError::new("invalid", "That sticker can't be used."))?;
+            NewMessage { body: sticker.seal(&key, &public_key)?, sticker: Some(sticker.id) }
+        }
+        None => NewMessage { body: chat::seal(&key, &public_key, &text.unwrap_or_default())?, sticker: None },
+    };
+    let sent: Message = state.api.call(&key, "POST", &path, Some(&new)).await?;
     Ok(shown(&key, &handle, &public_key, &json!(sent)))
 }

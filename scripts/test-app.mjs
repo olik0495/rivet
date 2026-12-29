@@ -149,10 +149,13 @@ try {
   await a.click(".talk-box button[type=submit]");
   await b.until("document.querySelector('.chat-row.unread .badge')?.textContent === '1'", "an unread chat");
   check(await b.eval("return !document.querySelector('.side .badge').hidden"), "a new message shows a badge");
+  await a.until("document.querySelector('.stamp.mine')?.textContent.endsWith('Delivered')", "Delivered under the message");
   await shot(b, "23-chats");
   await b.click(".chat-row a");
   await b.text("Hey Theo! <b>hi</b>");
   await b.until("document.querySelector('.side .badge').hidden", "the chat to count as read");
+  await a.until("document.querySelector('.stamp.mine')?.textContent.endsWith('Read')", "Read under the message");
+  step("the sender sees Delivered, then Read");
   await a.until("document.querySelector('.msg.mine:not(.sending) .bubble')", "the message to be sent");
   await b.fill(".talk-box textarea", "Hi");
   await a.until("!document.querySelector('.typing').hidden", "the typing dots");
@@ -189,6 +192,57 @@ try {
   await b.click(".toast.letter", "Are you there?");
   await b.until("[...document.querySelectorAll('.msg')].at(-2)?.innerText.includes('Are you there?')", "the chat to open");
   step("a message pops up on other screens and opens the chat");
+
+  // A sticker: cut out of a picture, sent, saved by the other person, and sent back.
+  const last = "[...document.querySelectorAll('.lines .msg')].at(-1)";
+  const picture = join(root, "website", "desktop.png");
+  await a.click(".talk-box .round", "Stickers");
+  await a.text("Make your first sticker");
+  await a.pick(".sticker-add", "New", picture);
+  await a.until("document.querySelector('.cut-board')", "the picture to cut");
+  check(await a.eval("return [...document.querySelectorAll('dialog .button')].at(-1).disabled"), "a sticker needs a shape first");
+  const board = await a.eval("const r = document.querySelector('.cut-board').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }");
+  const mouse = (type, x, y) => a.cdp("Input.dispatchMouseEvent", { type, x: board.x + board.w * x, y: board.y + board.h * y, button: "left", buttons: 1, clickCount: 1 });
+  await mouse("mousePressed", .7, .5);
+  for (let i = 1; i <= 24; i++) await mouse("mouseMoved", .5 + .2 * Math.cos((i / 24) * 6.2) * (1 + .2 * Math.sin(i)), .5 + .35 * Math.sin((i / 24) * 6.2));
+  await mouse("mouseReleased", .69, .48);
+  await a.until("document.querySelector('dialog .hint')?.textContent.includes('Draw again')", "the cut-out");
+  await new Promise((r) => setTimeout(r, 300));
+  const corners = "const c = document.querySelector('.sticker-preview').getContext('2d'); return [c.getImageData(1, 1, 1, 1).data[3], c.getImageData(96, 96, 1, 1).data[3]].join()";
+  check((await a.eval(corners)) === "0,255", "only what's inside the line is kept");
+  await shot(a, "30-new-sticker");
+  await a.click("dialog .button", "Save and send");
+  const arrived = `${last}?.querySelector('.sent-sticker img')?.src.startsWith('data:image/webp')`;
+  await a.until(`${last}?.matches('.mine:not(.sending)') && ${arrived}`, "the sticker to be sent");
+  await b.until(arrived, "the sticker on the other screen");
+  await shot(b, "31-sticker-in-chat");
+  await b.click(".sent-sticker");
+  await b.click("dialog .button", "Save to my stickers");
+  await b.text("Saved to your stickers.");
+  await b.until("!document.querySelector('dialog')", "the window to close");
+  await b.click(".talk-box .round", "Stickers");
+  await b.click(".sticker-grid button", "Send sticker");
+  await a.until(`!${last}?.matches('.mine') && ${arrived}`, "the sticker to come back");
+  await shot(a, "32-stickers");
+  step("a sticker can be made, sent, saved and sent back");
+
+  // Linux can't make WebP pictures, so the app has to manage with PNG.
+  await b.eval("const real = HTMLCanvasElement.prototype.toDataURL; HTMLCanvasElement.prototype.toDataURL = function () { return real.call(this, 'image/png'); }");
+  await b.pick(".sticker-add", "New", picture);
+  for (const shape of ["Round", "Square", "Whole"]) await b.click(".shapes button", shape);
+  await b.click(".shapes button", "Square");
+  await new Promise((r) => setTimeout(r, 300));
+  await shot(b, "33-square-sticker");
+  await b.click("dialog .button", "Save and send");
+  await a.until(`${last}?.querySelector('.sent-sticker img')?.src.startsWith('data:image/png')`, "the PNG sticker");
+  await b.until("document.querySelectorAll('.sticker-grid > button').length === 3", "both saved stickers");
+  await b.click(".stickers header .link", "Edit");
+  await b.click(".sticker-grid button", "Remove sticker");
+  await b.click("dialog .button", "Remove");
+  await b.until("document.querySelectorAll('.sticker-grid > button').length === 2", "the sticker to be removed");
+  await b.go("/chats");
+  await b.text("You: Sticker");
+  step("other shapes and PNG work, and stickers can be removed");
   await a.go("/home");
   await b.go("/home");
 

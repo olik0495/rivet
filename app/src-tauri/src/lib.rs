@@ -7,6 +7,7 @@ mod live;
 mod notify;
 mod pictures;
 mod requests;
+mod stickers;
 mod updates;
 mod vault;
 
@@ -429,6 +430,10 @@ pub fn run() {
         notify::set_notifications,
         pictures::picture,
         pictures::set_picture,
+        stickers::sticker,
+        stickers::make_sticker,
+        stickers::save_sticker,
+        stickers::remove_sticker,
         check_clip,
         check_update,
         install_update,
@@ -457,6 +462,10 @@ pub fn run() {
         notify::set_notifications,
         pictures::picture,
         pictures::set_picture,
+        stickers::sticker,
+        stickers::make_sticker,
+        stickers::save_sticker,
+        stickers::remove_sticker,
         check_clip,
         check_update,
         install_update,

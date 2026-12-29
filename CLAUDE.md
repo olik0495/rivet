@@ -25,7 +25,7 @@ Before a commit, run formatting, both clippy runs and the tests for whatever cha
 - 10 ms CPU per request. 5M rows read and 100k rows written per day; every index entry touched by a write counts as a row.
 - No `COUNT(*)`, `OFFSET` or full scans in feeds. Page by id, use the partial indexes, and keep counts in columns updated by triggers.
 - Put related statements in one `db.batch()`. `crates/e2e` has cost budgets; don't raise one without a reason.
-- Never store video in D1; profile pictures are the only files in it. Don't add R2 or anything that asks for a credit card.
+- Never store video in D1; profile pictures and stickers are the only files in it. Don't add R2 or anything that asks for a credit card.
 
 ## Conventions
 
@@ -36,6 +36,8 @@ Before a commit, run formatting, both clippy runs and the tests for whatever cha
 - Password login: Argon2id splits the password into a check value (stored as a keyed hash) and a key that unlocks `users.vault`. The server must never receive the password or the unlocking key. The salt is the username, so usernames can't change. v0.1.0 accounts have no password (`has_password` is false) and v0.1.0 apps still sign up without one: keep both working.
 - Chat: `crates/client/src/chat.rs` encrypts, `app/src-tauri/src/chats.rs` turns messages into text for the UI. The cache holds only encrypted messages, and the server must never see text. Only people who follow each other can write (`chat::friends`).
 - Profile pictures: 256x256 JPEG, stored as text in `pictures`. `crates/types/src/picture.rs` strips metadata in the app and the server refuses anything that isn't already clean. An id always means the same picture, so the app keeps them by id. `avatar()` draws them; call `updateMe` (`face.ts`) after changing the own profile.
+- Stickers: `crates/types/src/sticker.rs` checks and cleans WebP and PNG, `crates/client/src/sticker.rs` encrypts each one with its own key. The reference `id.key` only travels encrypted, in messages (`chat::STICKER`) or in someone's collection (`chat::SAVED`); the id is a hash of the encrypted data. The server can't check the picture, so `to_data_url` does on arrival. The daily cleanup removes stickers that no collection and no message uses: a message must carry `sticker` for that.
+- Delivered and read: `chats.delivered_id` and `chats.read_id` say how far that row's user got. Apps report arrival over the live connection (`{"got": id}`, gathered in `live.rs`), or by fetching the chat list. Events: `delivered` and `seen` go to the sender, `read` to the reader's own devices.
 - `users.show_following = 0` hides the list of people someone follows, and them from other people's follower lists. Every new list or answer that could show a follow has to respect it.
 - Notifications name the sender and never quote a message. Desktop: `notify.rs` while Rivet runs. Android: `NewsJob.kt` asks `/v1/news` with its own token, because the account's key must not leave the app. `notifications.ts` holds the switch, which is per device.
 - `app/src/live.ts` holds who is online and the chat list. A dot is drawn by `avatar()`; call `markOnline` for screens that were kept in memory.

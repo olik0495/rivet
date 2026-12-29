@@ -40,6 +40,8 @@ export function closeTop(): boolean {
   const open = document.querySelector(".menu");
   if (open) { document.dispatchEvent(new Event("pointerdown")); return true; }
   const top = [...document.querySelectorAll<HTMLDialogElement>("dialog[open]")].at(-1);
+  const panel = document.querySelector(".stickers:not([hidden])");
+  if (!top && panel) { panel.dispatchEvent(new Event("rivet:close")); return true; }
   if (!top) return false;
   if (top.dispatchEvent(new Event("cancel", { cancelable: true }))) top.close();
   return true;

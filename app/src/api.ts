@@ -14,7 +14,12 @@ export const deleteAccount = (confirmHandle: string) => invoke<void>("delete_acc
 export const demoLogin = (account: number) => invoke<Loaded<Me>>("demo_login", { account });
 export const read = <T>(request: Read) => invoke<Loaded<T>>("read", { request });
 export const write = <T>(request: Write) => invoke<T>("write", { request });
-export const sendMessage = (handle: string, text: string) => invoke<ChatMessage>("send_message", { handle, text });
+export const sendMessage = (handle: string, message: { text?: string | null; sticker?: string | null }) =>
+  invoke<ChatMessage>("send_message", { handle, text: message.text ?? null, sticker: message.sticker ?? null });
+export const loadSticker = (reference: string) => invoke<string | null>("sticker", { reference });
+export const makeSticker = (data: string) => invoke<string>("make_sticker", { data });
+export const saveSticker = (reference: string) => invoke<void>("save_sticker", { reference });
+export const removeSticker = (reference: string) => invoke<void>("remove_sticker", { reference });
 export const loadPicture = (id: number) => invoke<string | null>("picture", { id });
 export const setPicture = (data: string) => invoke<number>("set_picture", { data });
 export const notify = (name: string) => invoke<boolean>("notify", { name });

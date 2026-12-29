@@ -3,4 +3,5 @@ pub mod api;
 pub mod media;
 pub mod picture;
 pub mod signing;
+pub mod sticker;
 pub mod validate;

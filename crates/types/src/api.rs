@@ -79,6 +79,37 @@ pub struct Message {
 #[serde(deny_unknown_fields)]
 pub struct NewMessage {
     pub body: String,
+    /// The id of the sticker in this message, so that the server keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sticker: Option<String>,
+}
+
+/// A new sticker, already in the maker's own collection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewSticker {
+    /// The encrypted picture. See [`crate::sticker`].
+    pub data: String,
+    /// The sticker's key, encrypted for the maker alone.
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveSticker {
+    /// The sticker's key, encrypted for the person who saves it.
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedSticker {
+    pub id: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StickerData {
+    pub data: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,6 +144,12 @@ pub struct Conversation {
     /// Newest first.
     pub items: Vec<Message>,
     pub next: Option<i64>,
+    /// The newest message that reached one of the other person's apps.
+    #[serde(default)]
+    pub delivered: i64,
+    /// The newest message the other person has read.
+    #[serde(default)]
+    pub read: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -38,7 +38,8 @@ async fn main() {
         }
         let message = &event["message"];
         if message["from"] == them.as_str() {
-            let said = chat::open(&me, &their_key, false, message["body"].as_str().unwrap()).unwrap();
+            // Stickers aren't text. They get no answer.
+            let Some(said) = chat::open(&me, &their_key, false, message["body"].as_str().unwrap()) else { continue };
             line.say(&json!({ "typing": them }).to_string()).await;
             tokio::time::sleep(Duration::from_secs(2)).await;
             let body = chat::seal(&me, &their_key, &format!("You said: {said}")).unwrap();

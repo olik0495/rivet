@@ -94,11 +94,12 @@ function hear(event: LiveEvent): void {
       if (event.message.mine || !wanted()) break;
       tell(event.user);
       if ((talk.handle !== event.user.handle && !talk.list) || document.hidden) {
-        const text = event.message.text ?? "New message";
+        const text = event.message.sticker ? "Sent a sticker." : event.message.text ?? "New message";
         toast([h("b", null, event.user.display_name), h("span", null, text)], { href: `#/chat/${event.user.handle}`, user: event.user });
       }
       break;
     case "read": clearUnread(event.handle); break;
+    case "delivered": case "seen": say(event.type, event); break;
     case "unsent":
       say("unsent", event);
       void refreshInbox();

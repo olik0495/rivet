@@ -5,6 +5,7 @@ use std::{path::Path, sync::Mutex, time::SystemTime};
 
 const KEEP: i64 = 150;
 const KEEP_PICTURES: i64 = 300;
+const KEEP_STICKERS: i64 = 400;
 
 pub struct Cache(Mutex<Connection>);
 
@@ -20,7 +21,8 @@ impl Cache {
         db.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
              CREATE TABLE IF NOT EXISTS pages (key TEXT PRIMARY KEY, json TEXT NOT NULL, saved_at INTEGER NOT NULL);
-             CREATE TABLE IF NOT EXISTS pictures (id INTEGER PRIMARY KEY, jpeg TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS pictures (id INTEGER PRIMARY KEY, jpeg TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS stickers (n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, data TEXT NOT NULL);",
         )?;
         Ok(Self(Mutex::new(db)))
     }
@@ -50,7 +52,7 @@ impl Cache {
     }
 
     pub fn clear(&self) {
-        self.with(|db| db.execute_batch("DELETE FROM pages; DELETE FROM pictures;"));
+        self.with(|db| db.execute_batch("DELETE FROM pages; DELETE FROM pictures; DELETE FROM stickers;"));
     }
 
     /// Profile pictures. An id always means the same picture.
@@ -64,6 +66,23 @@ impl Cache {
             db.execute(
                 "DELETE FROM pictures WHERE id NOT IN (SELECT id FROM pictures ORDER BY id DESC LIMIT ?1)",
                 [KEEP_PICTURES],
+            )
+        });
+    }
+}
+
+impl Cache {
+    /// Stickers as the server has them: encrypted.
+    pub fn sticker(&self, id: &str) -> Option<String> {
+        self.with(|db| db.query_row("SELECT data FROM stickers WHERE id = ?1", [id], |r| r.get(0)).optional()).flatten()
+    }
+
+    pub fn keep_sticker(&self, id: &str, data: &str) {
+        self.with(|db| {
+            db.execute("INSERT OR REPLACE INTO stickers (id, data) VALUES (?1, ?2)", params![id, data])?;
+            db.execute(
+                "DELETE FROM stickers WHERE n NOT IN (SELECT n FROM stickers ORDER BY n DESC LIMIT ?1)",
+                [KEEP_STICKERS],
             )
         });
     }
@@ -85,8 +104,12 @@ mod tests {
             cache.keep_picture(id, "face");
         }
         assert_eq!((cache.picture(4), cache.picture(5).as_deref()), (None, Some("face")));
+        for n in 0..KEEP_STICKERS + 5 {
+            cache.keep_sticker(&format!("s{n}"), "locked");
+        }
+        assert_eq!((cache.sticker("s4"), cache.sticker("s5").as_deref()), (None, Some("locked")));
         cache.clear();
-        assert!(cache.picture(5).is_none());
+        assert!(cache.picture(5).is_none() && cache.sticker("s5").is_none());
         assert!(cache.get(&format!("k{}", KEEP + 9)).is_none());
         Ok(())
     }

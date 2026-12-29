@@ -9,6 +9,7 @@ mod media;
 mod notify;
 mod posts;
 mod safety;
+mod stickers;
 mod users;
 
 use auth::{Incoming, Viewer};
@@ -46,7 +47,13 @@ async fn cleanup(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
     let cleaned = match env.d1("DB") {
         Ok(d1) => {
             let db = Db::new(d1);
-            auth::forget_expired(&db).await.is_ok() && users::seal_old_vaults(&env, &db).await.is_ok()
+            // One that fails must not stop the others.
+            let results = [
+                auth::forget_expired(&db).await.is_ok(),
+                users::seal_old_vaults(&env, &db).await.is_ok(),
+                stickers::clean_up(&db).await.is_ok(),
+            ];
+            results.iter().all(|ok| *ok)
         }
         Err(_) => false,
     };
@@ -153,7 +160,7 @@ async fn signed_in(incoming: &Incoming, method: &str, path: &[&str], env: &Env, 
         ("PUT" | "DELETE", ["v1", "me", "notify"]) => done(notify::set(env, db, me, &incoming.json()?, on).await?),
 
         ("GET", ["v1", "friends"]) => json(chat::friend_list(db, me, incoming.cursor()?).await?),
-        ("GET", ["v1", "chats"]) => json(chat::list(db, me).await?),
+        ("GET", ["v1", "chats"]) => json(chat::list(env, db, me).await?),
         ("GET", ["v1", "chats", handle]) => json(chat::open(db, me, handle, incoming.cursor()?).await?),
         ("POST", ["v1", "chats", handle]) => json(chat::send(env, db, me, handle, incoming.json()?).await?),
         ("PUT", ["v1", "chats", handle, "read"]) => {
@@ -161,6 +168,11 @@ async fn signed_in(incoming: &Incoming, method: &str, path: &[&str], env: &Env, 
             done(chat::read(env, db, me, handle, last).await?)
         }
         ("DELETE", ["v1", "messages", message]) => done(chat::unsend(env, db, me, id(message)?).await?),
+        ("GET", ["v1", "stickers"]) => json(stickers::list(db, me).await?),
+        ("POST", ["v1", "stickers"]) => done(stickers::create(db, me, incoming.json()?).await?),
+        ("GET", ["v1", "stickers", sticker]) => json(stickers::data(db, sticker).await?),
+        ("PUT", ["v1", "stickers", sticker, "saved"]) => done(stickers::save(db, me, sticker, incoming.json()?).await?),
+        ("DELETE", ["v1", "stickers", sticker, "saved"]) => done(stickers::forget(db, me, sticker).await?),
         ("GET", ["v1", "blocks"]) => json(users::blocks(db, me, incoming.cursor()?).await?),
 
         ("GET", ["v1", "feed", "home"]) => json(feeds::home(db, me, incoming.cursor()?).await?),
