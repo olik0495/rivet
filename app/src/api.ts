@@ -17,7 +17,8 @@ export const write = <T>(request: Write) => invoke<T>("write", { request });
 export const sendMessage = (handle: string, message: { text?: string | null; sticker?: string | null }) =>
   invoke<ChatMessage>("send_message", { handle, text: message.text ?? null, sticker: message.sticker ?? null });
 export const loadSticker = (reference: string) => invoke<string | null>("sticker", { reference });
-export const makeSticker = (data: string) => invoke<string>("make_sticker", { data });
+export const makeSticker = (data: string, save = true) => invoke<string>("make_sticker", { data, save });
+export const cutOut = (rgb: string, width: number, height: number) => invoke<string | null>("cut_out", { rgb, width, height });
 export const saveSticker = (reference: string) => invoke<void>("save_sticker", { reference });
 export const removeSticker = (reference: string) => invoke<void>("remove_sticker", { reference });
 export const loadPicture = (id: number) => invoke<string | null>("picture", { id });

@@ -22,7 +22,8 @@ impl Cache {
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
              CREATE TABLE IF NOT EXISTS pages (key TEXT PRIMARY KEY, json TEXT NOT NULL, saved_at INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS pictures (id INTEGER PRIMARY KEY, jpeg TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS stickers (n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, data TEXT NOT NULL);",
+             CREATE TABLE IF NOT EXISTS stickers (n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, data TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS made (hash TEXT PRIMARY KEY, body TEXT NOT NULL, made_at INTEGER NOT NULL);",
         )?;
         Ok(Self(Mutex::new(db)))
     }
@@ -52,7 +53,9 @@ impl Cache {
     }
 
     pub fn clear(&self) {
-        self.with(|db| db.execute_batch("DELETE FROM pages; DELETE FROM pictures; DELETE FROM stickers;"));
+        self.with(|db| {
+            db.execute_batch("DELETE FROM pages; DELETE FROM pictures; DELETE FROM stickers; DELETE FROM made;")
+        });
     }
 
     /// Profile pictures. An id always means the same picture.
@@ -72,6 +75,26 @@ impl Cache {
 }
 
 impl Cache {
+    /// A sticker made earlier from the same picture: its key, encrypted for the
+    /// account itself, and how many seconds ago that was.
+    pub fn made(&self, hash: &str) -> Option<(String, i64)> {
+        self.with(|db| {
+            db.query_row("SELECT body, made_at FROM made WHERE hash = ?1", [hash], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()
+        })
+        .flatten()
+        .map(|(body, at): (String, i64)| (body, now() - at))
+    }
+
+    pub fn keep_made(&self, hash: &str, body: &str) {
+        self.with(|db| {
+            db.execute(
+                "INSERT OR REPLACE INTO made (hash, body, made_at) VALUES (?1, ?2, ?3)",
+                params![hash, body, now()],
+            )
+        });
+    }
+
     /// Stickers as the server has them: encrypted.
     pub fn sticker(&self, id: &str) -> Option<String> {
         self.with(|db| db.query_row("SELECT data FROM stickers WHERE id = ?1", [id], |r| r.get(0)).optional()).flatten()

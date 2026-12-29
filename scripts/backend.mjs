@@ -59,6 +59,7 @@ export async function start({ state, port, config = "wrangler.toml", quiet = fal
   const vars = Object.entries(files.vars).flatMap(([name, value]) => ["--var", `${name}:${value}`]);
   const args = [wranglerBin, "dev", "--config", config, "--port", String(port), "--ip", "127.0.0.1", "--persist-to", state, ...vars];
   const child = spawn(process.execPath, args, { cwd: backend, env, stdio: quiet ? ["ignore", "pipe", "pipe"] : "inherit" });
+  child.once("exit", files.close);
   let log = "";
   child.stdout?.on("data", (d) => (log += d));
   child.stderr?.on("data", (d) => (log += d));

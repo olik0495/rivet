@@ -1,11 +1,13 @@
 // Opens two real copies of the desktop app and has two people talk.
 //   npm run test:app [-- --shots <folder>] [-- --skip-build]
+// RIVET_TEST_SLOT=1 lets a second run go on at the same time.
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { App } from "./app-driver.mjs";
 import { d1, migrate, prepare, run, start } from "./backend.mjs";
+import { about, ball, photo, video } from "./samples.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 if (process.platform !== "win32") { console.log("This test needs Windows (WebView2)."); process.exit(0); }
@@ -13,7 +15,8 @@ const shots = process.argv.includes("--shots") ? process.argv[process.argv.index
 if (shots) mkdirSync(shots, { recursive: true });
 const shot = async (app, name) => { if (shots) { await new Promise((r) => setTimeout(r, 350)); await app.shot(join(shots, `${name}.png`)); } };
 const state = mkdtempSync(join(tmpdir(), "rivet-app-test-"));
-const port = 8798;
+const slot = Number(process.env.RIVET_TEST_SLOT ?? 0);
+const port = 8798 + slot;
 const api = `http://127.0.0.1:${port}`;
 const exe = join(root, "target", "debug", "rivet.exe");
 const told = join(state, "told.txt"); // notifications that would have been shown
@@ -62,7 +65,7 @@ try {
     clip(3, "bigbuckbunny/webm/vp8/360/Big_Buck_Bunny_360_10s_1MB.webm"), clip(4, "jellyfish/webm/vp9/360/Jellyfish_360_10s_1MB.webm"),
     clip(5, "bigbuckbunny/mp4/h264/360/Big_Buck_Bunny_360_10s_1MB.mp4")]}`]);
   backend = await start({ state, port, quiet: true });
-  [a, b] = await Promise.all([App.open({ exe, name: "a", port: 9333, api, env: { RIVET_TEST_NOTIFY: join(state, "told-a.txt") } }), App.open({ exe, name: "b", port: 9334, api, env: { RIVET_TEST_NOTIFY: told } })]);
+  [a, b] = await Promise.all([App.open({ exe, name: `a${slot || ""}`, port: 9333 + slot * 2, api, env: { RIVET_TEST_NOTIFY: join(state, "told-a.txt") } }), App.open({ exe, name: `b${slot || ""}`, port: 9334 + slot * 2, api, env: { RIVET_TEST_NOTIFY: told } })]);
 
   await a.text("Create account");
   await shot(a, "01-welcome");
@@ -196,11 +199,30 @@ try {
   // A sticker: cut out of a picture, sent, saved by the other person, and sent back.
   const last = "[...document.querySelectorAll('.lines .msg')].at(-1)";
   const picture = join(root, "website", "desktop.png");
+  const toy = await ball(a, join(state, "ball.png"));
   await a.click(".talk-box .round", "Stickers");
   await a.text("Make your first sticker");
-  await a.pick(".sticker-add", "New", picture);
+  await a.pick(".sticker-add", "New", toy);
   await a.until("document.querySelector('.cut-board')", "the picture to cut");
-  check(await a.eval("return [...document.querySelectorAll('dialog .button')].at(-1).disabled"), "a sticker needs a shape first");
+  const spots = "const c = document.querySelector('.sticker-preview').getContext('2d'); return [c.getImageData(1, 1, 1, 1).data[3], c.getImageData(96, 96, 1, 1).data[3]].join()";
+  await a.until("!document.querySelector('.touch-up').hidden", "the app to find the ball", 30000);
+  await new Promise((r) => setTimeout(r, 300));
+  check((await a.eval(spots)) === "0,255", "the app finds what to cut out by itself");
+  await shot(a, "30-smart-sticker");
+  const middle = await a.eval("const r = document.querySelector('.cut-board').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }");
+  const rub = async () => { for (const [type, dx] of [["mousePressed", -8], ["mouseMoved", 0], ["mouseMoved", 8], ["mouseReleased", 8]]) await a.cdp("Input.dispatchMouseEvent", { type, x: middle.x + dx, y: middle.y, button: "left", buttons: 1, clickCount: 1 }); await new Promise((r) => setTimeout(r, 300)); };
+  await a.eval("document.querySelector('.tick input').click()"); // without the white edge, holes can be seen through
+  await rub();
+  const hole = await a.eval(spots);
+  await a.click(".touch-up button", "Bring back");
+  await rub();
+  const back = await a.eval(spots);
+  await a.click(".touch-up button", "Undo");
+  await new Promise((r) => setTimeout(r, 300));
+  check([hole, back, await a.eval(spots)].join(" ") === "0,0 0,255 0,0", "parts can be rubbed out, brought back and undone");
+  await a.eval("document.querySelector('.tick input').click()");
+  await a.click(".shapes button", "Draw");
+  check(await a.eval("return [...document.querySelectorAll('dialog .button')].at(-1).disabled"), "drawing needs a line first");
   const board = await a.eval("const r = document.querySelector('.cut-board').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }");
   const mouse = (type, x, y) => a.cdp("Input.dispatchMouseEvent", { type, x: board.x + board.w * x, y: board.y + board.h * y, button: "left", buttons: 1, clickCount: 1 });
   await mouse("mousePressed", .7, .5);
@@ -208,8 +230,7 @@ try {
   await mouse("mouseReleased", .69, .48);
   await a.until("document.querySelector('dialog .hint')?.textContent.includes('Draw again')", "the cut-out");
   await new Promise((r) => setTimeout(r, 300));
-  const corners = "const c = document.querySelector('.sticker-preview').getContext('2d'); return [c.getImageData(1, 1, 1, 1).data[3], c.getImageData(96, 96, 1, 1).data[3]].join()";
-  check((await a.eval(corners)) === "0,255", "only what's inside the line is kept");
+  check((await a.eval(spots)) === "0,255", "only what's inside the line is kept");
   await shot(a, "30-new-sticker");
   await a.click("dialog .button", "Save and send");
   const arrived = `${last}?.querySelector('.sent-sticker img')?.src.startsWith('data:image/webp')`;
@@ -243,6 +264,24 @@ try {
   await b.go("/chats");
   await b.text("You: Sticker");
   step("other shapes and PNG work, and stickers can be removed");
+
+  // A sticker from another app: it already has a see-through background.
+  const readyOne = readFileSync(await ball(a, join(state, "ready.png"), false)).toString("base64");
+  const count = () => JSON.parse(d1(state, ["execute", "rivet", "--json", "--command", "SELECT (SELECT COUNT(*) FROM stickers) AS made, (SELECT COUNT(*) FROM saved_stickers) AS saved"]))[0].results[0];
+  await a.go(`/chat/${theo}`);
+  await a.until("document.querySelectorAll('.lines .msg').length > 3 && !document.querySelector('.talk-box').hidden", "the chat");
+  const [had, shown] = [count(), await a.eval("return document.querySelectorAll('.sent-sticker').length")];
+  await a.eval("document.querySelector('.talk-box textarea').focus()");
+  for (let n = 1; n <= 2; n++) {
+    await a.eval(`window.rivetPicture("image/png", "${readyOne}")`);
+    await a.until(`document.querySelectorAll('.sent-sticker img').length === ${shown + n} && !document.querySelector('.msg.sending')`, "a pasted sticker to be sent");
+  }
+  const has = count();
+  check(has.made === had.made + 1 && has.saved === had.saved, "a sticker from the keyboard is sent as it is, and sending it again reuses it");
+  await shot(a, "34-keyboard-sticker");
+  await a.go("/home");
+  await a.eval(`document.activeElement.blur(); window.rivetPicture("image/png", "${readyOne}")`);
+  await a.text("You can send stickers in a chat.");
   await a.go("/home");
   await b.go("/home");
 
@@ -373,10 +412,109 @@ try {
   await shot(a, "12-quote");
   step("repost, undo and quote a text post");
 
+  // Photos.
+  const files = () => backend.files.names();
+  const gone = async (n, what) => { for (let i = 0; i < 60 && files().length !== n; i++) await new Promise((r) => setTimeout(r, 250)); check(files().length === n, what); };
+  const photos = [await photo(a, join(state, "p1.png")), await photo(a, join(state, "p2.png"), 900, 1200, .5), await photo(a, join(state, "p3.png"), 1600, 1200, 1)];
+  await a.click(".side .new");
+  await a.pick("dialog .round", "Add photos", join(root, "package.json"));
+  await a.text("can't be opened as a picture");
+  await a.pick("dialog .round", "Add photos", photos);
+  await a.until("document.querySelectorAll('.added img').length === 3", "three previews");
+  await a.click(".added > div:last-child .round");
+  await a.until("document.querySelectorAll('.added img').length === 2", "one photo less");
+  await a.pick("dialog .round", "Add photos", photos[2]);
+  await a.until("document.querySelectorAll('.added img').length === 3", "three previews again");
+  await a.fill("dialog textarea", `Photos by Uma ${suffix}`);
+  await shot(a, "35-add-photos");
+  await a.click("dialog button[type=submit]", "Post");
+  await a.text("Posted.", 20000);
+  check(files().length === 3 && files().every((n) => n.endsWith(".webp")) && !backend.files.refused.length, "three photos were uploaded with the post");
+  await b.go("/explore/recent");
+  await b.go("/home");
+  const arrivedPhotos = "[...document.querySelectorAll('.photos[data-count=\"3\"] img')].filter((i) => i.naturalWidth > 0).length === 3";
+  await b.until(arrivedPhotos, "Uma's photos");
+  await shot(b, "36-photos");
+  await b.click(".photos button:nth-child(2)");
+  await b.until("document.querySelector('.place')?.textContent.startsWith('2')", "the second photo, large");
+  await b.key("ArrowRight", "ArrowRight", 39);
+  await b.until("document.querySelector('.place')?.textContent.startsWith('3')", "the third photo");
+  await shot(b, "37-photo-viewer");
+  await b.key("Escape", "Escape", 27);
+  await b.until("!document.querySelector('dialog')", "the photo to close");
+  step("others see the photos, and can open and turn them over");
+
+  // Videos: one that has to be converted, and one from a phone that says where it was made.
+  for (const [name, mp4] of [["Converted", false], ["Straight from a phone", true]]) {
+    const film = await video(a, join(state, mp4 ? "v.mp4" : "v.webm"), { mp4, ...(mp4 ? { width: 720, height: 1280 } : { fps: 60 }) });
+    await a.click(".side .new");
+    await a.pick("dialog .round", "Add a video", film);
+    await a.until("document.querySelector('.added.film video, .film video')", "the video's preview", 40000);
+    await a.fill("dialog textarea", `${name} ${suffix}`);
+    if (!mp4) await shot(a, "38-add-video");
+    await a.click("dialog button[type=submit]", "Post");
+    await a.until("!document.querySelector('dialog[open]')", "the video to be posted", 40000);
+  }
+  const films = files().filter((n) => n.endsWith(".mp4"));
+  check(films.length === 2 && files().length === 7 && films.every((n) => !readFileSync(join(backend.files.folder, n)).includes("+52.37")), "videos are uploaded with a cover, and without the place where they were made");
+  const kinds = await Promise.all(films.map((n) => about(join(backend.files.folder, n))));
+  check(kinds.every((k) => k.codec === "avc" && k.width === 720 && k.height === 1280 && k.fps === 30 && k.sound), `every video becomes 720p at 30 frames a second, with sound: ${JSON.stringify(kinds)}`);
+  await a.go("/home");
+  await a.click(".side .new");
+  await a.pick("dialog .round", "Add a video", photos[0]);
+  await a.text("isn't a video");
+  await a.click("dialog [aria-label=Close]");
+  await b.calm(false);
+  await b.go("/clips");
+  await b.until(`document.querySelector('.clip')?.innerText.includes('Straight from a phone') && document.querySelector('.clip video').currentTime > 0`, "the uploaded video to play", 20000);
+  await shot(b, "39-uploaded-clip");
+  await b.calm(true);
+  step("an uploaded video plays in Clips");
+
+  // Your banner.
+  await a.go(`/u/${uma}`);
+  await a.click(".banner-box .round", "Change banner");
+  await a.until("document.querySelectorAll('.look').length === 13", "the designs");
+  await shot(a, "40-banners");
+  await a.click(".look:nth-child(5)");
+  await a.text("Banner saved.");
+  await b.go(`/u/${uma}`);
+  await b.until("document.querySelector('.banner-box .banner')", "the banner");
+  const drawing = async (app) => (await app.eval("return document.querySelector('.banner-box .banner').outerHTML")).replace(/(id="|url\(#)[^")]+/g, "$1"); // those are different on every screen
+  check(await b.eval("return !document.querySelector('.banner-box .round')") && await drawing(a) === await drawing(b), "others see the design you picked, and can't change it");
+  await a.click(".banner-box .round", "Change banner");
+  await a.pick("dialog .button", "Use a photo", photos[0]);
+  await a.until("document.querySelector('.crop.wide')", "the photo to place");
+  await a.click("dialog:has(.crop) .button", "Save");
+  await a.until("document.querySelector('img.banner')?.naturalWidth === 1500", "the photo as a banner", 15000);
+  await shot(a, "41-banner-photo");
+  await b.go("/home");
+  await b.go(`/u/${uma}`);
+  await b.until("document.querySelector('img.banner')?.naturalWidth === 1500", "the photo on the other screen");
+  check(files().length === 8, "a photo can be a banner");
+  await a.click(".banner-box .round", "Change banner");
+  await a.click(".look:nth-child(1)");
+  await a.until("!document.querySelector('img.banner')", "the banner without a photo");
+  await gone(7, "the old banner photo is deleted");
+
+  for (const text of ["Photos by Uma", "Converted", "Straight from a phone"]) {
+    await a.go("/home");
+    await a.go(`/u/${uma}`);
+    await a.until(`[...document.querySelectorAll('.post')].some((p) => p.innerText.includes('${text}'))`, text);
+    // Scrolling closes menus, so bring the post into view first.
+    await a.eval(`const more = [...document.querySelectorAll('.post')].find((p) => p.innerText.includes('${text}')).querySelector('.act-more'); more.scrollIntoView({ block: 'center', behavior: 'instant' }); await new Promise((r) => setTimeout(r, 400)); more.click()`);
+    await a.click(".menu button", "Delete");
+    await a.click("dialog .danger", "Delete");
+    await a.until("!document.querySelector('dialog[open]')", "the post to go");
+  }
+  await gone(0, "deleting posts deletes their files");
+
   // Clips: post one, and make sure only one ever plays.
   await a.calm(false);
   await a.go("/clips");
-  await a.click(".clips-add, .state .button", "Add");
+  await a.cdp("Page.setInterceptFileChooserDialog", { enabled: true }); // this opens the window for choosing a video
+  await a.click(".clips-add");
+  await a.click("dialog .round", "Add a link to a video");
   await a.fill("dialog input[placeholder*='video.mp4']", "https://www.tiktok.com/@someone/video/123");
   await a.click("dialog button[type=submit]", "Post");
   await a.text("That's a link to a web page, not a video file");
@@ -388,6 +526,7 @@ try {
   await a.fill("dialog input[placeholder*='Who made it']", "Sintel, Blender Foundation, CC BY 3.0");
   await a.click("dialog button[type=submit]", "Post");
   await a.text("Posted.", 20000);
+  await a.cdp("Page.setInterceptFileChooserDialog", { enabled: false });
   step("web pages and dead links are refused, a direct MP4 is accepted");
   const clipsNow = "[...document.querySelectorAll('video')].map((v) => ({ playing: !v.paused && v.currentTime > 0, loaded: v.hasAttribute('src'), muted: v.muted, loop: v.loop }))";
   const only = (n) => `(() => { const v = ${clipsNow}; return v.length >= 6 && v.every((x, i) => x.playing === (i === ${n})) && v.filter((x) => x.loaded).length <= 3 })()`;

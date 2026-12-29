@@ -1,0 +1,4 @@
+# Added to Tauri's WebView class on Android: lets the keyboard put in pictures,
+# such as Samsung's stickers. The code is in Pictures.kt.
+[env]
+WRY_RUSTWEBVIEW_CLASS_EXTENSION = "override fun onCreateInputConnection(info: android.view.inputmethod.EditorInfo): android.view.inputmethod.InputConnection? = Pictures.accept(this, super.onCreateInputConnection(info), info)"

@@ -37,16 +37,22 @@ export async function openPhoto(file: Blob, max = 2048): Promise<HTMLCanvasEleme
   return canvas;
 }
 
-/** A JPEG that's small enough. Drawing it again leaves out everything but the picture. */
-export async function jpeg(canvas: HTMLCanvasElement): Promise<Picture> {
-  // JPEG has no see-through parts, and white is what people expect there.
+/** A picture that's small enough. Drawing it again leaves out everything else.
+ * WebP is a good deal smaller than JPEG, and every system Rivet runs on shows
+ * it. JPEG XL and H.265 would be smaller still, but Windows' web view can't
+ * show the first or make the second (tested in December 2026). */
+export async function pack(canvas: HTMLCanvasElement): Promise<Picture> {
+  // See-through parts turn white, as people expect in a photo.
   const flat = h("canvas", { width: canvas.width, height: canvas.height });
   const pen = flat.getContext("2d")!;
   pen.fillStyle = "#fff";
   pen.fillRect(0, 0, flat.width, flat.height);
   pen.drawImage(canvas, 0, 0);
-  for (const quality of [.86, .75, .6, .4]) {
-    const blob = await new Promise<Blob | null>((done) => flat.toBlob(done, "image/jpeg", quality));
+  const make = (type: string, quality: number) => new Promise<Blob | null>((done) => flat.toBlob(done, type, quality));
+  for (const quality of [.84, .75, .6, .4]) {
+    // A system that can't make WebP, such as Linux, gives a PNG instead.
+    let blob = await make("image/webp", quality);
+    if (blob?.type !== "image/webp") blob = await make("image/jpeg", quality);
     if (blob && blob.size <= MAX_PHOTO) return { blob, width: flat.width, height: flat.height };
   }
   throw problem("That photo couldn't be made small enough.");
@@ -56,7 +62,7 @@ export async function preparePhoto(file: File): Promise<Picture> {
   let canvas: HTMLCanvasElement;
   try { canvas = await openPhoto(file); }
   catch { throw problem("That file can't be opened as a picture. Try a JPG or PNG."); }
-  return jpeg(canvas);
+  return pack(canvas);
 }
 
 /** Converts a video, unless it's fine already. Gives null when this device can't. */
@@ -72,13 +78,13 @@ async function convert(file: File, hear: (part: number) => void, stop: AbortSign
     const [width, height] = [await track.getDisplayWidth(), await track.getDisplayHeight()];
     const shrink = Math.min(1, 720 / Math.min(width, height), 1600 / Math.max(width, height));
     const { averagePacketRate: rate } = await track.computePacketStats(120);
-    const bitrate = Math.min(3_000_000, Math.floor((MAX_VIDEO * .85 * 8) / Math.max(1, seconds)) - 128_000);
-    const fine = (await track.getCodec()) === "avc" && shrink === 1 && (file.size * 8) / Math.max(1, seconds) < bitrate * 1.4;
+    const bitrate = Math.min(2_500_000, Math.floor((MAX_VIDEO * .85 * 8) / Math.max(1, seconds)) - 128_000);
+    const fine = (await track.getCodec()) === "avc" && shrink === 1 && rate < 31 && (file.size * 8) / Math.max(1, seconds) < bitrate * 1.4;
     const even = (n: number) => Math.max(2, Math.round((n * shrink) / 2) * 2);
     const output = new Output({ format: new Mp4OutputFormat({ fastStart: "in-memory" }), target: new BufferTarget() });
     const conversion = await Conversion.init({
       input, output, tracks: "primary", tags: {}, showWarnings: false,
-      video: fine ? { codec: "avc" } : { codec: "avc", width: even(width), height: even(height), fit: "contain", quality: new Quality({ bitrate }), ...(rate > 35 ? { frameRate: 30 } : {}) },
+      video: fine ? { codec: "avc" } : { codec: "avc", width: even(width), height: even(height), fit: "contain", quality: new Quality({ bitrate }), ...(rate >= 31 ? { frameRate: 30 } : {}) },
       audio: { codec: await canEncodeAudio("aac") ? "aac" : "opus", quality: new Quality({ bitrate: 128_000 }) },
     });
     if (!conversion.isValid || !conversion.utilizedTracks.some((t) => t.type === "video")) return null;
@@ -112,7 +118,7 @@ async function firstFrame(blob: Blob): Promise<Picture> {
     const shrink = Math.min(1, 960 / Math.max(video.videoWidth, video.videoHeight));
     const canvas = h("canvas", { width: Math.max(1, Math.round(video.videoWidth * shrink)), height: Math.max(1, Math.round(video.videoHeight * shrink)) });
     canvas.getContext("2d")!.drawImage(video, 0, 0, canvas.width, canvas.height);
-    return await jpeg(canvas);
+    return await pack(canvas);
   } finally {
     video.removeAttribute("src");
     video.load();

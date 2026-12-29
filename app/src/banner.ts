@@ -3,7 +3,7 @@ import { asError, fileDrop, uploadBanner, write } from "./api";
 import { dialog } from "./dialogs";
 import { busy, h, icon, svg, toast } from "./dom";
 import { choosePhoto, cropper } from "./face";
-import { hand, jpeg } from "./files";
+import { hand, pack } from "./files";
 import { colours } from "./format";
 import { refresh } from "./router";
 import type { Banner, User } from "./types";
@@ -98,7 +98,7 @@ function place(photo: HTMLCanvasElement): void {
         const out = h("canvas", { width: 1500, height: 500 });
         paint(out);
         try {
-          id = await hand((await jpeg(out)).blob);
+          id = await hand((await pack(out)).blob);
           bar.hidden = false;
           await uploadBanner(id, (part) => { bar.value = part; });
           el.close();

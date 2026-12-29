@@ -550,16 +550,18 @@ async fn stickers_can_be_made_sent_and_saved() {
 async fn sticker_making_has_a_daily_limit() {
     let ada = user("ada").await;
     let mut refused = None;
-    for n in 0..41 {
+    for n in 0..61 {
         let (made, data) = Sticker::make(&sticker::sample(n)).unwrap();
-        let new = json!({ "data": data, "body": made.seal_for_me(&ada.key).unwrap() });
+        // Every third one comes from a keyboard, and stays out of the collection.
+        let body = (n % 3 != 0).then(|| made.seal_for_me(&ada.key).unwrap());
+        let new = json!({ "data": data, "body": body });
         let answer = ada.raw("POST", "/v1/stickers", Some(new)).await;
         if answer.parse::<Done>().is_err() {
             refused = Some((n, code(&answer)));
             break;
         }
     }
-    assert_eq!(refused, Some((40, "sticker_limited".into())));
+    assert_eq!(refused, Some((60, "sticker_limited".into())));
     assert_eq!(ada.stickers().await.len(), 40);
 }
 

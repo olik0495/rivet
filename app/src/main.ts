@@ -2,7 +2,7 @@ import "@fontsource-variable/onest";
 import "./styles.css";
 import { asError, checkUpdate, info, resume } from "./api";
 import { closeTop, compose } from "./dialogs";
-import { h, icon, logo, wordmark, type Icon } from "./dom";
+import { h, icon, logo, toast, wordmark, type Icon } from "./dom";
 import { avatar } from "./format";
 import { startNotifications } from "./notifications";
 import { empty, failure } from "./list";
@@ -25,6 +25,15 @@ const app = document.getElementById("app")!;
 
 // Android's back button asks this first. See MainActivity.kt.
 (window as { rivetBack?: () => boolean }).rivetBack = closeTop;
+
+// A picture from the phone's keyboard, such as a sticker. Whatever has the
+// cursor gets it as if it was pasted. See Pictures.kt.
+(window as { rivetPicture?: (type: string, data: string) => void }).rivetPicture = (type, data) => {
+  const held = new DataTransfer();
+  held.items.add(new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], "picture", { type }));
+  const unused = (document.activeElement ?? document.body).dispatchEvent(new ClipboardEvent("paste", { clipboardData: held, bubbles: true, cancelable: true }));
+  if (unused) toast("You can send stickers in a chat.");
+};
 
 function route(parts: string[], query: URLSearchParams): View {
   const [first, second = "", third] = parts;

@@ -85,14 +85,16 @@ pub struct NewMessage {
     pub sticker: Option<String>,
 }
 
-/// A new sticker, already in the maker's own collection.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A new sticker.
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct NewSticker {
     /// The encrypted picture. See [`crate::sticker`].
     pub data: String,
-    /// The sticker's key, encrypted for the maker alone.
-    pub body: String,
+    /// The sticker's key, encrypted for the maker alone. It goes into their
+    /// collection then. Stickers sent from a keyboard don't.
+    #[serde(default)]
+    pub body: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -135,6 +137,16 @@ pub struct Chat {
     pub unread: i64,
     /// Empty when every message was deleted.
     pub last: Option<Message>,
+    #[serde(default)]
+    pub streak: Streak,
+}
+
+/// How many days in a row two people have both written to each other. Without
+/// `today` it goes out at midnight UTC.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Streak {
+    pub days: i64,
+    pub today: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

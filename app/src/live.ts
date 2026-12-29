@@ -3,7 +3,7 @@ import { asError, liveStart, liveStop, read } from "./api";
 import { tell, wanted } from "./notifications";
 import { h, toast } from "./dom";
 import { state } from "./state";
-import type { Chat, ChatMessage, LiveEvent, Page, User } from "./types";
+import type { Chat, ChatMessage, LiveEvent, Page, Streak, User } from "./types";
 
 const online = new Set<string>();
 const leaving = new Map<string, ReturnType<typeof setTimeout>>();
@@ -54,10 +54,11 @@ export async function refreshInbox(): Promise<void> {
 }
 
 /** Files a message under its chat and moves that chat to the top. */
-export function file(user: User, message: ChatMessage): void {
+export function file(user: User, message: ChatMessage, streak?: Streak): void {
   const known = inbox.find((c) => c.user.handle === user.handle);
+  if (known && streak) { known.streak = streak; say("inbox"); }
   if (known?.last && known.last.id >= message.id) return;
-  const chat: Chat = { user, can_chat: true, last: message, unread: message.mine ? 0 : (known?.unread ?? 0) + 1 };
+  const chat: Chat = { user, can_chat: true, last: message, unread: message.mine ? 0 : (known?.unread ?? 0) + 1, streak: streak ?? known?.streak };
   inbox = [chat, ...inbox.filter((c) => c !== known)];
   say("inbox");
 }
@@ -89,7 +90,7 @@ function hear(event: LiveEvent): void {
       break;
     case "typing": say("typing", event.handle); break;
     case "message":
-      file(event.user, event.message);
+      file(event.user, event.message, event.streak);
       say("message", event);
       if (event.message.mine || !wanted()) break;
       tell(event.user);

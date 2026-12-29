@@ -21,6 +21,7 @@ url.workspace = true
 [dependencies]
 rivet-client.workspace = true
 rivet-types.workspace = true
+rivet-cutout = { path = "../../crates/cutout" }
 serde.workspace = true
 serde_json.workspace = true
 url.workspace = true

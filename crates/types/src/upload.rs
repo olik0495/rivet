@@ -22,6 +22,7 @@ pub enum FileKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
+    Webp,
     Jpeg,
     Mp4,
     Webm,
@@ -32,6 +33,8 @@ impl Format {
     pub fn of(head: &[u8]) -> Option<Self> {
         if head.starts_with(&[0xFF, 0xD8, 0xFF]) {
             Some(Self::Jpeg)
+        } else if head.starts_with(b"RIFF") && head.get(8..12) == Some(b"WEBP") {
+            Some(Self::Webp)
         } else if head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
             Some(Self::Webm)
         } else if head.get(4..8) == Some(b"ftyp") && head.get(8..12) != Some(b"qt  ") {
@@ -43,6 +46,7 @@ impl Format {
 
     pub fn extension(self) -> &'static str {
         match self {
+            Self::Webp => "webp",
             Self::Jpeg => "jpg",
             Self::Mp4 => "mp4",
             Self::Webm => "webm",
@@ -51,6 +55,7 @@ impl Format {
 
     pub fn content_type(self) -> &'static str {
         match self {
+            Self::Webp => "image/webp",
             Self::Jpeg => "image/jpeg",
             Self::Mp4 => "video/mp4",
             Self::Webm => "video/webm",
@@ -63,8 +68,8 @@ pub fn check(kind: FileKind, format: Format, size: i64) -> Result<(), &'static s
         FileKind::Video => (MAX_VIDEO_BYTES, "Videos can be up to 60 MB."),
         _ => (MAX_PHOTO_BYTES, "That photo is too large."),
     };
-    if (kind == FileKind::Video) == (format == Format::Jpeg) {
-        return Err("Photos need to be JPEG files, and videos MP4 or WebM.");
+    if (kind == FileKind::Video) == matches!(format, Format::Jpeg | Format::Webp) {
+        return Err("Photos need to be WebP or JPEG files, and videos MP4 or WebM.");
     }
     match size {
         1.. if size <= max => Ok(()),
@@ -119,6 +124,8 @@ mod tests {
     #[test]
     fn formats_are_recognised_by_content() {
         assert_eq!(Format::of(&[0xFF, 0xD8, 0xFF, 0xE0]), Some(Format::Jpeg));
+        assert_eq!(Format::of(b"RIFF\x10\0\0\0WEBPVP8 "), Some(Format::Webp));
+        assert_eq!(Format::of(b"RIFF\x10\0\0\0WAVEfmt "), None);
         assert_eq!(Format::of(&part(b"ftyp", b"isom0000")), Some(Format::Mp4));
         assert_eq!(Format::of(&part(b"ftyp", b"qt  0000")), None);
         assert_eq!(Format::of(&[0x1A, 0x45, 0xDF, 0xA3, 1]), Some(Format::Webm));
@@ -135,7 +142,9 @@ mod tests {
         assert!(check(FileKind::Cover, Format::Jpeg, MAX_PHOTO_BYTES + 1).is_err());
         assert!(check(FileKind::Photo, Format::Jpeg, 0).is_err());
         assert!(check(FileKind::Photo, Format::Mp4, 10).is_err());
+        assert!(check(FileKind::Banner, Format::Webp, 1).is_ok());
         assert!(check(FileKind::Video, Format::Jpeg, 10).is_err());
+        assert!(check(FileKind::Video, Format::Webp, 10).is_err());
     }
 
     #[test]

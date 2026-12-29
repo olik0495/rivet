@@ -5,7 +5,7 @@ import { avatar, clock, day, fullTime, number, rich, time } from "../format";
 import { clearUnread, file, inbox, isOnline, refreshInbox, talk, watching } from "../live";
 import { arrive, empty, failure, skeleton, staleNote } from "../list";
 import { block } from "../post";
-import { keep, openSticker, sticker, stickerPanel } from "../stickers";
+import { fromPicture, isMine, keep, openSticker, sticker, stickerPanel } from "../stickers";
 import { back, go, type View } from "../router";
 import type { Chat, ChatMessage, Conversation, LiveEvent, Page, User } from "../types";
 
@@ -19,9 +19,17 @@ function listening(on: Record<string, (detail: never) => void>, showing?: () => 
 
 const preview = (chat: Chat) => !chat.last ? "Message deleted" : chat.last.text === null && !chat.last.sticker ? "Can't be shown" : `${chat.last.mine ? "You: " : ""}${chat.last.text ?? "Sticker"}`;
 
+/** The flame next to a friend. It's grey until you've both written today. */
+function flame(chat: Chat | undefined): HTMLElement | null {
+  const { days = 0, today = false } = chat?.streak ?? {};
+  if (!days || !chat!.can_chat) return null;
+  const about = `${days} ${days === 1 ? "day" : "days"} in a row${today ? "" : ". Both write today to keep it."}`;
+  return h("span", { class: `streak${today ? " lit" : ""}`, title: about, role: "img", "aria-label": `Streak: ${about}` }, icon("flame"), number(days));
+}
+
 function chatRow(chat: Chat): HTMLElement {
   return h("div", { class: `user chat-row${chat.unread ? " unread" : ""}`, "data-author": chat.user.handle }, avatar(chat.user),
-    h("div", null, h("a", { class: "name stretched", href: `#/chat/${chat.user.handle}` }, chat.user.display_name), h("span", { class: "handle" }, preview(chat))),
+    h("div", null, h("div", { class: "row named" }, h("a", { class: "name stretched", href: `#/chat/${chat.user.handle}` }, chat.user.display_name), flame(chat)), h("span", { class: "handle" }, preview(chat))),
     h("div", { class: "side-note" }, chat.last ? time(chat.last.created_at) : null,
       chat.unread ? h("b", { class: "badge", "aria-label": `${chat.unread} unread` }, number(chat.unread)) : null));
 }
@@ -80,7 +88,7 @@ export function chat(handle: string): View {
   const text = h("textarea", { rows: 1, placeholder: "Message", "aria-label": `Message to @${handle}`, maxlength: 4000 });
   const error = h("p", { class: "error", role: "alert" });
   const send = h("button", { class: "button", type: "submit", "aria-label": "Send", disabled: true }, icon("send"));
-  const panel = stickerPanel((reference) => { if (matchMedia("(hover: none)").matches) openPanel(false); void put({ text: null, sticker: reference }); });
+  const panel = stickerPanel((reference) => { void put({ text: null, sticker: reference }); });
   const pick = h("button", { class: "round", type: "button", "aria-label": "Stickers", "aria-expanded": "false", onclick: () => openPanel(!!panel.hidden) }, icon("sticker"));
   const openPanel = (on: boolean) => {
     const low = atEnd();
@@ -96,7 +104,7 @@ export function chat(handle: string): View {
   const node = h("div", { class: "page talk" },
     h("header", { class: "bar" }, h("button", { class: "round", "aria-label": "Back", onclick: back }, icon("back")), who, more), box, form, panel, closed);
 
-  const drawWho = () => who.replaceChildren(avatar(user), h("div", null, h("h1", null, user.display_name), status));
+  const drawWho = () => who.replaceChildren(avatar(user), h("div", null, h("div", { class: "row named" }, h("h1", null, user.display_name), flame(inbox.find((c) => c.user.handle === handle))), status));
   let typingUntil: ReturnType<typeof setTimeout> | undefined;
   const drawStatus = () => {
     status.textContent = !dots.hidden ? "Typing…" : isOnline(handle) ? "Online" : "Offline";
@@ -119,7 +127,7 @@ export function chat(handle: string): View {
     const items: MenuItem[] = [];
     if (message.text) items.push({ label: "Copy text", run: () => void navigator.clipboard.writeText(message.text!).then(() => toast("Copied."), () => toast("Copying isn't available.")) });
     if (drawn.get(message.id)?.classList.contains("failed")) items.push({ label: "Try again", run: () => { error.textContent = ""; void deliver(message); } });
-    if (message.sticker && message.id > 0 && !message.mine) items.push({ label: "Save sticker", run: () => void keep(message.sticker!) });
+    if (message.sticker && message.id > 0 && !isMine(message.sticker)) items.push({ label: "Save sticker", run: () => void keep(message.sticker!) });
     if (message.mine && message.id > 0)
       items.push({ label: "Unsend", danger: true, run: async () => {
         try { await write({ kind: "unsend", id: message.id }); remove(message.id); void refreshInbox(); } catch (e) { toast(asError(e).message); }
@@ -249,6 +257,14 @@ export function chat(handle: string): View {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && matchMedia("(hover: hover)").matches) { e.preventDefault(); form.requestSubmit(); }
   });
 
+  // Stickers from the phone's keyboard arrive this way too. See main.ts.
+  node.addEventListener("paste", (e) => {
+    const file = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
+    if (!file || form.hidden || e.clipboardData!.getData("text/plain")) return;
+    e.preventDefault();
+    void fromPicture(file, (reference) => void put({ text: null, sticker: reference }));
+  });
+
   text.addEventListener("focus", () => { if (matchMedia("(hover: none)").matches) openPanel(false); });
 
   const allow = (on: boolean) => { form.hidden = !on; if (!on) openPanel(false); closed.hidden = on; };
@@ -352,7 +368,7 @@ export function chat(handle: string): View {
     typing: ((from: string) => { if (from === handle) showTyping(true); }) as never,
     presence: ((from: string) => { if (from === handle) drawStatus(); }) as never,
     hello: () => void load(true),
-    inbox: seen,
+    inbox: () => { drawWho(); seen(); },
     visible: seen,
     stickers: () => panel.draw(),
   }, () => { showing = true; talk.handle = handle; drawStatus(); if (messages.length) { toEnd(false); void load(true); } }, () => { showing = false; talk.handle = null; showTyping(false); clearTimeout(seeing); });

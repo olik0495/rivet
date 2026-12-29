@@ -1,10 +1,10 @@
 import { asError, read } from "./api";
-import { h, type Child } from "./dom";
+import { h, logo, type Child } from "./dom";
 import { fullTime } from "./format";
 import type { AppError, Loaded, Page, Read } from "./types";
 
 export function empty(title: string, text: string, ...actions: Child[]): HTMLElement {
-  return h("div", { class: "state" }, h("h2", null, title), h("p", null, text), actions);
+  return h("div", { class: "state" }, logo(), h("h2", null, title), h("p", null, text), actions);
 }
 
 export function failure(error: AppError, retry: () => void): HTMLElement {

@@ -57,7 +57,7 @@ export function home(which: string): View {
     h("header", { class: "bar home" }, h("h1", { class: "sr" }, "Home"), wordmark(),
       tabs("Home", [["Following", "#/home", kind === "home"], ["Popular", "#/home/popular", kind === "popular"]]),
       h("button", { class: "round", "aria-label": "Refresh", title: "Refresh", onclick: () => list.reload() }, icon("refresh"))),
-    row, h("button", { class: "prompt home", onclick: () => compose() }, avatar(state.me!), "What's on your mind?", h("i", { class: "button", "aria-hidden": "true" }, "Post")), list);
+    row, h("button", { class: "prompt home", onclick: () => compose() }, avatar(state.me!), "What's on your mind?", h("span", { class: "kinds", "aria-hidden": "true" }, icon("photo"), icon("clips"))), list);
   return { title: "Home", node, ...live(list, (i) => kind === "home" && i.post?.reply_to === null) };
 }
 

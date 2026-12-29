@@ -3,10 +3,15 @@ import { read } from "./api";
 import { h, icon } from "./dom";
 import { avatar, external, number } from "./format";
 import { state } from "./state";
-import type { FeedItem, Page } from "./types";
+import type { FeedItem, Page, Post } from "./types";
 import { searchBox } from "./views/feeds";
 
 const count = (name: "like" | "repost", n: number) => (n ? [icon(name), number(n)] : []);
+/** A small picture of what's in the post, if there is one. */
+function thumb(post: Post): HTMLElement | null {
+  const src = post.photos?.[0]?.url ?? post.media?.poster;
+  return src ? h("img", { class: "thumb", src, alt: "", loading: "lazy", referrerpolicy: "no-referrer" }) : null;
+}
 const FRESH = 10 * 60_000;
 
 export function rail(): { node: HTMLElement; refresh(): void } {
@@ -25,7 +30,8 @@ export function rail(): { node: HTMLElement; refresh(): void } {
       const posts = data.items.flatMap((i) => (i.post ? [i.post] : [])).slice(0, 5);
       list.replaceChildren(...(posts.length ? posts.map((p) =>
         h("a", { class: "hit", href: `#/p/${p.id}` }, avatar(p.author), h("strong", null, p.author.display_name),
-          h("p", null, p.body || (p.photos?.length ? "Photo" : "Clip")), h("small", null, ...count("like", p.likes), ...count("repost", p.reposts + p.quotes))))
+          h("p", null, p.body || (p.photos?.length ? "Photo" : "Clip")),
+          thumb(p), h("small", null, ...count("like", p.likes), ...count("repost", p.reposts + p.quotes))))
         : [h("p", { class: "hint" }, "Nothing yet. Posts people like will show up here.")]));
     }, () => { loaded = 0; list.replaceChildren(h("p", { class: "hint" }, "Popular posts can't be loaded right now.")); });
   };

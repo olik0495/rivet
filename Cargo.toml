@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/types", "crates/client", "crates/e2e", "backend", "app/src-tauri"]
+members = ["crates/types", "crates/client", "crates/cutout", "crates/e2e", "backend", "app/src-tauri"]
 
 [workspace.package]
 version = "0.1.2"
@@ -29,8 +29,16 @@ codegen-units = 1
 strip = "debuginfo"
 panic = "abort"
 
-# Password hashing is unusably slow without optimisation, even in debug builds.
+# Password hashing and cutting out stickers are unusably slow without optimisation,
+# even in debug builds.
 [profile.dev.package]
 argon2 = { opt-level = 3 }
 blake2 = { opt-level = 3 }
 curve25519-dalek = { opt-level = 3 }
+rivet-cutout = { opt-level = 3 }
+tract-core = { opt-level = 2, debug = false }
+tract-data = { opt-level = 2, debug = false }
+tract-linalg = { opt-level = 2, debug = false }
+tract-onnx = { debug = false }
+tract-nnef = { debug = false }
+tract = { debug = false }

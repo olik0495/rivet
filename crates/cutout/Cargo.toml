@@ -1,0 +1,16 @@
+[package]
+name = "rivet-cutout"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+anyhow = "1"
+tract = { version = "0.23.12", default-features = false, features = ["onnx"] }
+
+[dev-dependencies]
+png = "0.18"
+
+[lints]
+workspace = true

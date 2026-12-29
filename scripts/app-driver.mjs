@@ -138,7 +138,7 @@ export class App {
     await this.click(selector, text);
     for (let i = 0; i < 50 && !this.chooser; i++) await sleep(100);
     if (!this.chooser) throw new Error(`${this.name}: no file window opened`);
-    await this.cdp("DOM.setFileInputFiles", { files: [file], backendNodeId: this.chooser });
+    await this.cdp("DOM.setFileInputFiles", { files: [file].flat(), backendNodeId: this.chooser });
     await this.cdp("Page.setInterceptFileChooserDialog", { enabled: false });
   }
 

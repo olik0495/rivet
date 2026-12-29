@@ -24,14 +24,16 @@ export interface Report {
 }
 /** `text` is null when it can't be read. Messages on their way have ids below zero. */
 export interface ChatMessage { id: number; mine: boolean; text: string | null; /** The reference of a sticker. */ sticker?: string | null; created_at: number }
-export interface Chat { user: User; can_chat: boolean; unread: number; last: ChatMessage | null }
+/** Days in a row on which both wrote. Without `today` it goes out at midnight. */
+export interface Streak { days: number; today: boolean }
+export interface Chat { user: User; can_chat: boolean; unread: number; last: ChatMessage | null; streak?: Streak }
 export interface Conversation { user: User; can_chat: boolean; items: ChatMessage[]; next: number | null; /** The newest message that reached them, and the newest they read. */ delivered?: number; read?: number }
 export type LiveEvent =
   | { type: "hello"; online: string[] }
   | { type: "offline" }
   | { type: "presence"; handle: string; online: boolean }
   | { type: "typing" | "read"; handle: string }
-  | { type: "message"; user: User; message: ChatMessage }
+  | { type: "message"; user: User; message: ChatMessage; streak?: Streak }
   | { type: "unsent" | "delivered" | "seen"; handle: string; id: number };
 export interface Info { version: string; debug: boolean; mobile: boolean; server: string; repo_url: string; releases_url: string }
 export interface Update { version: string; notes: string; url: string | null }

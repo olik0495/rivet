@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { readFileSync } from "node:fs";
 import { Phone } from "./android-driver.mjs";
 import { d1, migrate, prepare, start } from "./backend.mjs";
+import { ball, video } from "./samples.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const option = (name) => (process.argv.includes(name) ? process.argv[process.argv.indexOf(name) + 1] : null);
@@ -39,6 +40,8 @@ try {
     clip(1, "jellyfish/mp4/h264/360/Jellyfish_360_10s_1MB.mp4"), clip(2, "jellyfish/webm/vp9/360/Jellyfish_360_10s_1MB.webm"),
     clip(3, "bigbuckbunny/webm/vp9/360/Big_Buck_Bunny_360_10s_1MB.webm"), clip(4, "bigbuckbunny/mp4/h264/360/Big_Buck_Bunny_360_10s_1MB.mp4")]}`]);
   backend = await start({ state, port: 8787, quiet: true });
+  // Uploads go straight to where files are kept, which is this computer here.
+  phone.adb("reverse", `tcp:${backend.files.port}`, `tcp:${backend.files.port}`);
 
   await phone.launch();
   await phone.text("Create account");
@@ -134,6 +137,38 @@ try {
   await shot("15-profile");
   step("a profile picture from the phone's photos");
 
+  // A photo and a video, through the same window. The video gets converted on the phone.
+  const post = async (label, file, wanted) => {
+    const there = `/sdcard/${label === "Add photos" ? "Pictures" : "Movies"}/${file.split(/[\\/]/).at(-1)}`;
+    phone.adb("push", file, there);
+    phone.shell(`touch ${there}; am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${there}`);
+    await sleep(1500);
+    await phone.click(".side .new");
+    await phone.click("dialog .round", label);
+    await phone.tapSystem((n) => n.text.startsWith("rivet-") || /^(Photo|Image|Video|Media item) taken/i.test(n.label), "the file in Android's window");
+    await sleep(800);
+    if (label === "Add photos") await phone.tapSystem((n) => /^(add|done|select|open)( \(\d+\))?$/i.test(n.text), "the button to add it").catch(() => {});
+    await phone.until("document.querySelector('.added img, .added video')", "the preview", 90000);
+    await phone.fill("dialog textarea", wanted);
+    await phone.click("dialog button[type=submit]", "Post");
+    await phone.until("!document.querySelector('dialog[open]')", "the upload", 60000);
+  };
+  await post("Add photos", await ball(phone, join(state, "rivet-photo.png")), "A photo from my phone");
+  await phone.go("/home");
+  await phone.go(`/u/${uma}`);
+  await phone.until("document.querySelector('.photos img')?.naturalWidth > 0", "the photo", 15000);
+  await shot("19-photo");
+  step("a photo from the phone is uploaded and shows up");
+  const film = await video(phone, join(state, "rivet-film.webm"), { width: 720, height: 1280 });
+  const begun = Date.now();
+  await post("Add a video", film, "A video from my phone");
+  console.log(`  --  choosing, converting and uploading the video took ${((Date.now() - begun) / 1000).toFixed(1)} s`);
+  await phone.go("/clips");
+  await phone.until("document.querySelector('.clip')?.innerText.includes('A video from my phone') && document.querySelector('.clip video').currentTime > 0", "the video to play", 30000);
+  await shot("20-uploaded-clip");
+  check(backend.files.names().filter((n) => n.endsWith(".mp4")).length === 1, "a video from the phone is converted, uploaded and plays");
+  d1(state, ["execute", "rivet", "--command", "DELETE FROM posts WHERE body = 'A video from my phone'"]); // the clips below are counted
+
   // Bruno is played by a small program on this computer.
   const heard = [];
   execFileSync("cargo", ["build", "-q", "-p", "rivet-e2e", "--example", "friend"], { cwd: root, stdio: "inherit" });
@@ -171,6 +206,10 @@ try {
   await phone.click(".sticker-add");
   await phone.tapSystem((n) => n.text.startsWith("rivet-face") || /^(Photo|Image|Media item) taken/i.test(n.label), "the photo in Android's window");
   await phone.until("document.querySelector('.cut-board')", "the picture to cut");
+  const smart = Date.now();
+  await phone.until("!document.querySelector('.looking')", "the app to look for the subject", 60000);
+  console.log(`  --  looking for the subject took ${((Date.now() - smart) / 1000).toFixed(1)} s`);
+  await phone.click(".shapes button", "Draw");
   await sleep(700);
   const board = await phone.eval("const r = document.querySelector('.cut-board').getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height, dpr: devicePixelRatio }");
   const finger = (kind, i) => `input motionevent ${kind} ${[board.x + board.w * (.5 + .38 * Math.cos(i * .52)), board.y + board.h * (.5 + .42 * Math.sin(i * .52))].map((n) => Math.round(n * board.dpr)).join(" ")}`;
@@ -180,14 +219,26 @@ try {
   check(await phone.eval("return document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('dialog .button')].at(-1).getBoundingClientRect().bottom <= innerHeight"), "the sticker maker fits the screen");
   await shot("16-new-sticker");
   await phone.click("dialog .button", "Save and send");
-  await phone.until("[...document.querySelectorAll('.msg.mine:not(.sending)')].at(-1)?.querySelector('.sent-sticker img')", "the sticker to be sent");
-  await phone.click(".talk-box .round", "Stickers");
+  await phone.until("[...document.querySelectorAll('.msg.mine:not(.sending)')].at(-1)?.querySelector('.sent-sticker img')", "the sticker to be sent"); // your stickers stay open, for the next one
   await phone.until("document.querySelectorAll('.sticker-grid > button').length === 2", "the saved sticker");
   await sleep(500);
   await shot("17-stickers");
   phone.shell("input keyevent BACK");
   await phone.until("document.querySelector('.stickers').hidden && location.hash.startsWith('#/chat/')", "the back button to close the stickers first");
   step("a sticker made from a photo, drawn with a finger, sent and saved");
+
+  // Stickers from the keyboard: it has to know that pictures are welcome, and they go out at once.
+  await phone.click(".talk-box textarea");
+  for (let i = 0; i < 20 && !keyboard(); i++) await sleep(250);
+  check(/contentMimeTypes=.*image\/webp/i.test(phone.shell("dumpsys input_method")), "the keyboard is told that it may send pictures");
+  const sent = await phone.eval("return document.querySelectorAll('.sent-sticker').length");
+  const toy = readFileSync(await ball(phone, join(state, "ready.png"), false)).toString("base64");
+  await phone.eval(`window.rivetPicture("image/png", "${toy}")`);
+  await phone.until(`document.querySelectorAll('.sent-sticker img').length === ${sent + 1} && !document.querySelector('.msg.sending')`, "the keyboard's sticker");
+  await shot("18-keyboard-sticker");
+  phone.shell("input keyevent BACK");
+  await sleep(600);
+  step("a sticker from the keyboard is sent as it is");
   await phone.go("/chats");
   await phone.text("You: Sticker");
   await shot("12-chats");

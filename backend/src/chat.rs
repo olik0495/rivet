@@ -8,7 +8,7 @@ use crate::{
     hub::Live,
     users::{SHOWN_NAME, SHOWN_PICTURE},
 };
-use rivet_types::api::{Chat, Conversation, Message, NewMessage, PAGE_SIZE, Page, UserSummary};
+use rivet_types::api::{Chat, Conversation, Message, NewMessage, PAGE_SIZE, Page, Streak, UserSummary};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use worker::Env;
@@ -64,6 +64,12 @@ fn message(row: Row) -> Message {
     Message { id: row.id, from: row.sender, body: row.body, created_at: row.created_at }
 }
 
+/// A saved streak is over when its last day was before yesterday.
+fn streak(days: i64, last: i64) -> Streak {
+    let ago = now() / 86_400 - last;
+    Streak { days: if ago <= 1 { days } else { 0 }, today: ago == 0 && days > 0 }
+}
+
 /// Everyone the viewer has written with, newest first.
 pub async fn list(env: &Env, db: &Db, me: &Viewer) -> Res<Page<Chat>> {
     #[derive(Deserialize)]
@@ -76,13 +82,15 @@ pub async fn list(env: &Env, db: &Db, me: &Viewer) -> Res<Page<Chat>> {
         unread: i64,
         last_id: i64,
         delivered_id: i64,
+        streak: i64,
+        streak_day: i64,
         id: Option<i64>,
         sender_id: Option<i64>,
         body: Option<String>,
         created_at: Option<i64>,
     }
     let sql = format!(
-        "SELECT u.handle, {SHOWN_NAME} AS display_name, {SHOWN_PICTURE} AS picture, u.public_key, {} AS can_chat, c.unread, c.last_id, c.delivered_id, m.id, m.sender_id, m.body, m.created_at \
+        "SELECT u.handle, {SHOWN_NAME} AS display_name, {SHOWN_PICTURE} AS picture, u.public_key, {} AS can_chat, c.unread, c.last_id, c.delivered_id, c.streak, c.streak_day, m.id, m.sender_id, m.body, m.created_at \
          FROM chats c JOIN users u ON u.id = c.peer_id LEFT JOIN messages m ON m.id = c.last_id \
          WHERE c.user_id = ?1 AND u.status < 2 AND NOT {} ORDER BY c.last_id DESC LIMIT {MAX_CHATS}",
         friends("u.id"),
@@ -107,6 +115,7 @@ pub async fn list(env: &Env, db: &Db, me: &Viewer) -> Res<Page<Chat>> {
                 can_chat: r.can_chat == 1,
                 unread: r.unread,
                 last,
+                streak: streak(r.streak, r.streak_day),
             }
         })
         .collect();
@@ -212,7 +221,12 @@ pub async fn send(env: &Env, db: &Db, me: &Viewer, handle: &str, new: NewMessage
         &[V::I(me.id), V::I(peer.id), V::S(&new.body), V::I(created_at), V::O(new.sticker.as_deref())],
     )?;
     let own = db.stmt("SELECT display_name, public_key FROM users WHERE id = ?1", &[V::I(me.id)])?;
-    let results = me.commit(db, vec![insert, own]).await?;
+    // Read after the insert, so it already counts this message.
+    let days = db.stmt(
+        "SELECT streak, streak_day FROM chats WHERE user_id = ?1 AND peer_id = ?2",
+        &[V::I(me.id), V::I(peer.id)],
+    )?;
+    let results = me.commit(db, vec![insert, own, days]).await?;
     #[derive(Deserialize)]
     struct Id {
         id: i64,
@@ -222,18 +236,25 @@ pub async fn send(env: &Env, db: &Db, me: &Viewer, handle: &str, new: NewMessage
         display_name: String,
         public_key: String,
     }
+    #[derive(Deserialize)]
+    struct Days {
+        streak: i64,
+        streak_day: i64,
+    }
     let Some(Id { id }) = rows(&results[0])?.into_iter().next() else {
         return Err(ApiError::new(403, "not_friends", "You can only chat with people who follow you back."));
     };
     let sent = Message { id, from: me.handle.clone(), body: new.body, created_at };
+    let days =
+        rows::<Days>(&results[2])?.into_iter().next().map(|d| streak(d.streak, d.streak_day)).unwrap_or_default();
     if let Some(own) = rows::<Own>(&results[1])?.into_iter().next() {
         let user = UserSummary { handle: me.handle.clone(), display_name: own.display_name, picture: me.picture };
         Live(env)
             .push(vec![
-                (peer.id, json!({ "type": "message", "user": user, "public_key": own.public_key, "message": sent })),
+                (peer.id, json!({ "type": "message", "user": user, "public_key": own.public_key, "message": sent, "streak": days })),
                 (
                     me.id,
-                    json!({ "type": "message", "user": peer.user(), "public_key": peer.public_key, "message": sent }),
+                    json!({ "type": "message", "user": peer.user(), "public_key": peer.public_key, "message": sent, "streak": days }),
                 ),
             ])
             .await;

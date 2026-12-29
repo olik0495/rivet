@@ -91,6 +91,7 @@ export async function start({ folder, port }) {
   server.unref();
   return {
     port, folder, refused,
+    close: () => { server.close(); server.closeAllConnections(); },
     slow: (ms) => { slow = ms; },
     names: () => readdirSync(folder).filter((n) => !n.endsWith(".json")),
     vars: { STORAGE_ENDPOINT: `http://127.0.0.1:${port}`, STORAGE_BUCKET: bucket, STORAGE_KEY_ID: keyId, STORAGE_KEY: key },
