@@ -80,6 +80,9 @@ pub struct Message {
     /// The message this one answers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply: Option<Quoted>,
+    /// Set on answers to a story, which may be gone by now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub story: Option<i64>,
 }
 
 /// Without `from` and `body` when the message was taken back.
@@ -100,6 +103,9 @@ pub struct NewMessage {
     /// The id of a message in the same chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<i64>,
+    /// The story this answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub story: Option<i64>,
 }
 
 /// A new sticker.
@@ -459,6 +465,87 @@ pub struct NewPost {
     /// Keeps a video out of Clips.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub feed_only: bool,
+}
+
+/// How long a story can be seen.
+pub const STORY_SECONDS: i64 = 86_400;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Story {
+    pub id: i64,
+    pub url: String,
+    pub cover: Option<String>,
+    pub video: bool,
+    pub text: String,
+    /// How far down the text is, in percent.
+    pub place: i64,
+    pub created_at: i64,
+    pub seen: bool,
+    /// How many people saw it. Only its author knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub views: Option<i64>,
+}
+
+/// Everything one person shows today, oldest first.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Stories {
+    pub user: UserSummary,
+    /// The viewer may answer: that goes to their chat.
+    pub can_chat: bool,
+    pub items: Vec<Story>,
+}
+
+/// A photo or a video, both by the ids of uploads.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewStory {
+    #[serde(default)]
+    pub photo: Option<String>,
+    #[serde(default)]
+    pub video: Option<NewVideo>,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub place: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SeenStories {
+    pub ids: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityKind {
+    Like,
+    Reply,
+    Quote,
+    Repost,
+    Follow,
+}
+
+/// Something someone did that concerns the viewer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Activity {
+    pub id: i64,
+    pub kind: ActivityKind,
+    pub user: UserSummary,
+    /// The viewer's post that was liked or reposted, or the new reply or quote.
+    pub post_id: Option<i64>,
+    pub text: String,
+    /// The viewer's post this is about was itself an answer.
+    pub to_reply: bool,
+    pub image: Option<String>,
+    /// The viewer's post this is about is in Clips.
+    pub is_clip: bool,
+    pub created_at: i64,
+    pub seen: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct Unseen {
+    pub count: i64,
 }
 
 /// The state after a like, repost, follow or block.

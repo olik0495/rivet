@@ -14,16 +14,26 @@ export const logout = () => invoke<void>("logout");
 export const deleteAccount = (confirmHandle: string) => invoke<void>("delete_account", { confirmHandle });
 export const demoLogin = (account: number) => invoke<Loaded<Me>>("demo_login", { account });
 export const read = <T>(request: Read) => invoke<Loaded<T>>("read", { request });
-export const write = <T>(request: Write) => invoke<T>("write", { request });
-export const sendMessage = (handle: string, message: { text?: string | null; sticker?: string | null; reply?: { id: number } | null }) =>
-  invoke<ChatMessage>("send_message", { handle, text: message.text ?? null, sticker: message.sticker ?? null, replyTo: message.reply?.id ?? null });
+
+/** When something last changed on the server because of this app. What was saved before is out of date. */
+let changed = 0;
+const SMALL = new Set<Write["kind"]>(["like", "repost", "seen_chat", "seen_stories", "see_activity"]); // `touched` in post.ts puts likes right
+const change = async <T>(what: Promise<T>): Promise<T> => { try { return await what; } finally { changed = Date.now(); } };
+/** What was on a screen the last time, to show while the real answer is on its way. */
+export async function saved<T>(request: Read): Promise<T | null> {
+  const old = await invoke<Loaded<T> | null>("saved", { request });
+  return old && (old.saved_at ?? 0) * 1000 >= changed ? old.data : null;
+}
+export const write = <T>(request: Write) => SMALL.has(request.kind) ? invoke<T>("write", { request }) : change(invoke<T>("write", { request }));
+export const sendMessage = (handle: string, message: { text?: string | null; sticker?: string | null; reply?: { id: number } | null; story?: number | null }) =>
+  invoke<ChatMessage>("send_message", { handle, text: message.text ?? null, sticker: message.sticker ?? null, replyTo: message.reply?.id ?? null, story: message.story ?? null });
 export const loadSticker = (reference: string) => invoke<string | null>("sticker", { reference });
 export const makeSticker = (data: string, save = true) => invoke<string>("make_sticker", { data, save });
 export const cutOut = (rgb: string, width: number, height: number) => invoke<string | null>("cut_out", { rgb, width, height });
 export const saveSticker = (reference: string) => invoke<void>("save_sticker", { reference });
 export const removeSticker = (reference: string) => invoke<void>("remove_sticker", { reference });
 export const loadPicture = (id: number) => invoke<string | null>("picture", { id });
-export const setPicture = (data: string) => invoke<number>("set_picture", { data });
+export const setPicture = (data: string) => change(invoke<number>("set_picture", { data }));
 export const notify = (name: string) => invoke<boolean>("notify", { name });
 export const setNotifications = (on: boolean, ask: boolean) => invoke<boolean>("set_notifications", { on, ask });
 export const typing = (handle: string) => invoke<void>("typing", { handle });
@@ -37,8 +47,10 @@ export const fileAdd = (id: number, piece: string) => invoke<void>("file_add", {
 export const fileDrop = (ids: number[]) => invoke<void>("file_drop", { ids });
 const hearing = (hear: (part: number) => void) => { const progress = new Channel<number>(); progress.onmessage = hear; return progress; };
 export const share = (post: NewPost, photos: { id: number; width: number; height: number }[], video: { id: number; cover: number | null } | null, hear: (part: number) => void) =>
-  invoke<FeedItem>("share", { post, photos, video, progress: hearing(hear) });
-export const uploadBanner = (id: number, hear: (part: number) => void) => invoke<void>("upload_banner", { id, progress: hearing(hear) });
+  change(invoke<FeedItem>("share", { post, photos, video, progress: hearing(hear) }));
+export const shareStory = (story: { photo: number | null; video: { id: number; cover: number | null } | null; text: string; place: number }, hear: (part: number) => void) =>
+  change(invoke<void>("share_story", { ...story, progress: hearing(hear) }));
+export const uploadBanner = (id: number, hear: (part: number) => void) => change(invoke<void>("upload_banner", { id, progress: hearing(hear) }));
 export const checkClip = (url: string) => invoke<string>("check_clip", { url });
 export const checkUpdate = (force: boolean) => invoke<Update | null>("check_update", { force });
 export const installUpdate = () => invoke<void>("install_update");

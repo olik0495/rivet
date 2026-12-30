@@ -4,7 +4,7 @@ use crate::{Res, State};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rivet_client::{ClientError, upload::File};
 use rivet_types::{
-    api::{Done, NewBanner, NewPhoto, NewPost, NewVideo},
+    api::{Done, NewBanner, NewPhoto, NewPost, NewStory, NewVideo},
     upload::{FileKind, MAX_VIDEO_BYTES},
 };
 use serde::Deserialize;
@@ -120,6 +120,30 @@ pub async fn share(
     let answer = state.api.call(&key, "POST", "/v1/posts", Some(&post)).await?;
     state.files.all().retain(|id, _| !wanted.iter().any(|(used, _)| used == id));
     Ok(answer)
+}
+
+/// Uploads one photo, or a video with its cover, and shows it as a story.
+#[tauri::command]
+pub async fn share_story(
+    state: tauri::State<'_, State>,
+    photo: Option<u32>,
+    video: Option<SharedVideo>,
+    text: String,
+    place: u8,
+    progress: Channel<f64>,
+) -> Res<()> {
+    let mut wanted: Vec<_> = photo.iter().map(|id| (*id, FileKind::Photo)).collect();
+    if let Some(video) = &video {
+        wanted.push((video.id, FileKind::Video));
+        wanted.extend(video.cover.map(|id| (id, FileKind::Cover)));
+    }
+    let mut ids = send(&state, &wanted, progress).await?.into_iter();
+    let photo = photo.and_then(|_| ids.next());
+    let video = video.and_then(|_| Some(NewVideo { id: ids.next()?, cover: ids.next() }));
+    let key = state.key().await?;
+    let _: Done = state.api.call(&key, "POST", "/v1/stories", Some(&NewStory { photo, video, text, place })).await?;
+    state.files.all().retain(|id, _| !wanted.iter().any(|(used, _)| used == id));
+    Ok(())
 }
 
 /// Uploads a picture and puts it on top of the user's profile.

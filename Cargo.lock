@@ -25,17 +25,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "aes"
-version = "0.9.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1"
-dependencies = [
- "cipher",
- "cpubits",
- "cpufeatures",
-]
-
-[[package]]
 name = "aho-corasick"
 version = "1.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -347,15 +336,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "block-padding"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "710f1dd022ef4e93f8a438b4ba958de7f64308434fa6a87104481645cc30068b"
-dependencies = [
- "hybrid-array",
-]
-
-[[package]]
 name = "block2"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -517,15 +497,6 @@ dependencies = [
  "semver",
  "serde",
  "toml",
-]
-
-[[package]]
-name = "cbc"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ce2dc9ee5f88d11e0beb842c88b33c8a5cf0d1329c4b19494af42b07dbfe8896"
-dependencies = [
- "cipher",
 ]
 
 [[package]]
@@ -724,12 +695,6 @@ name = "core_detect"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
-
-[[package]]
-name = "cpubits"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae"
 
 [[package]]
 name = "cpufeatures"
@@ -1785,15 +1750,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
-name = "hkdf"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018"
-dependencies = [
- "hmac",
-]
-
-[[package]]
 name = "hmac"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2086,7 +2042,6 @@ version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
 dependencies = [
- "block-padding",
  "hybrid-array",
 ]
 
@@ -2657,20 +2612,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "num"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "35bd024e8b2ff75562e5f34e7f4905839deb4b22955ef5e73d2fea1b9813cb23"
-dependencies = [
- "num-bigint",
- "num-complex",
- "num-integer",
- "num-iter",
- "num-rational",
- "num-traits",
-]
-
-[[package]]
 name = "num-bigint"
 version = "0.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2701,16 +2642,6 @@ version = "0.1.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
 dependencies = [
- "num-traits",
-]
-
-[[package]]
-name = "num-iter"
-version = "0.1.46"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c92800bd69a1eac91786bcfe9da64a897eb72911b8dc3095decbd07429e8048b"
-dependencies = [
- "num-integer",
  "num-traits",
 ]
 
@@ -3568,7 +3499,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-app"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "android-native-keyring-store",
  "base64 0.22.1",
@@ -3592,12 +3523,11 @@ dependencies = [
  "tokio",
  "url",
  "windows-native-keyring-store",
- "zbus-secret-service-keyring-store",
 ]
 
 [[package]]
 name = "rivet-backend"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
@@ -3613,7 +3543,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-client"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "argon2",
  "bytes",
@@ -3637,7 +3567,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-cutout"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "png",
@@ -3646,7 +3576,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-e2e"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "reqwest",
  "rivet-client",
@@ -3658,7 +3588,7 @@ dependencies = [
 
 [[package]]
 name = "rivet-types"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -3864,25 +3794,6 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
-
-[[package]]
-name = "secret-service"
-version = "6.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "02ce5a46d499a2841b922de2d0f11f190efe0013dbd3b9d0fd0fc2bf5a0c24d8"
-dependencies = [
- "aes",
- "cbc",
- "futures-util",
- "getrandom 0.4.4",
- "hkdf",
- "hybrid-array",
- "num",
- "serde",
- "sha2",
- "zbus 6.9.0",
- "zruntime",
-]
 
 [[package]]
 name = "security-framework"
@@ -6402,18 +6313,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "zbus-secret-service-keyring-store"
-version = "2.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8339f3935326ecb70e6a4aed1b144e60a6e805c8b4da18f0e9fab9c798a3042"
-dependencies = [
- "futures-util",
- "keyring-core",
- "secret-service",
- "zbus 6.9.0",
-]
-
-[[package]]
 name = "zbus_macros"
 version = "5.19.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6616,7 +6515,6 @@ dependencies = [
  "futures-core",
  "futures-io",
  "libc",
- "tracing",
  "windows-sys 0.61.2",
  "zocket",
 ]

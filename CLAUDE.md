@@ -45,14 +45,19 @@ Before a commit, run formatting, both clippy runs and the tests for whatever cha
 - Delivered and read: `chats.delivered_id` and `chats.read_id` say how far that row's user got. Apps report arrival over the live connection (`{"got": id}`, gathered in `live.rs`), or by fetching the chat list. Events: `delivered` and `seen` go to the sender, `read` to the reader's own devices.
 - Replies: `messages.reply_to` is only an id. The server adds the encrypted original when a chat is read (`Quoted`), so unsending a message empties its quotes.
 - Streaks: the trigger `messages_add` counts days (UTC) on which both people wrote, in `chats.streak` and `streak_day`. Always read them through `chat::streak`, which knows when one is over.
-- Videos: `posts.kind = 1` puts a post in Clips. A video that is only a post has kind 0 and `media.in_clips` false (`feed_only` when posting). `users.like_count` adds up likes on posts that aren't deleted, by triggers.
+- Clips and posts are separate: `posts.kind = 1` shows only in Clips and on the Clips tab of a profile, kind 0 only in feeds and under Posts. A video that is a post has `media.in_clips` false (`feed_only` when posting). A repost or quote of a clip is a post. `users.like_count` adds up likes on posts that aren't deleted, by triggers.
+- Conversations: `/v1/posts/:id/conversation` pages by direct replies and sends up to 6 levels of answers along; `conversation.ts` draws them as branches. `/replies` stays for apps before 0.1.5.
+- Stories (`stories.rs`, `stories.ts`): gone after `STORY_SECONDS`. Every query checks the time itself; the hourly cleanup deletes the rows, and a trigger releases the files. An answer is a normal chat message with `story_id`.
+- Activity (`activity.rs`): the table is filled and emptied by triggers on likes, follows and posts. `users.activity_seen` is a time in milliseconds, like `activity.at`. The event `activity` only says "look again".
+- Lists and `loader` show the saved copy first and swap in the real answer. `saved()` ignores copies from before the last change this app made. A screen can have `refresh` for pulling down; without it, it's drawn again.
+- `gestures.ts` has the swipes. Pull and swipe follow the finger with a transform, and only take over once the direction is clear, so scrolling stays native.
 - `users.show_following = 0` hides the list of people someone follows, and them from other people's follower lists. Every new list or answer that could show a follow has to respect it.
 - Notifications name the sender and never quote a message. Desktop: `notify.rs` while Rivet runs. Android: `NewsJob.kt` asks `/v1/news` with its own token, because the account's key must not leave the app. `notifications.ts` holds the switch, which is per device.
 - `app/src/live.ts` holds who is online and the chat list. A dot is drawn by `avatar()`; call `markOnline` for screens that were kept in memory.
 - Animations live in one block in `styles.css` ("Movement"). They only use transform and opacity, and reduced motion switches all of them off.
 - The UI says "username"; the code and the API say `handle`.
 - The UI never sees the private key and never picks an API path: `read` and `write` in `requests.rs` map names to paths.
-- Desktop-only code, such as the updater, sits behind `#[cfg(desktop)]` and a target-specific dependency.
+- Windows-only code, such as the updater, sits behind `#[cfg(desktop)]` and a target-specific dependency.
 - Plain HTTP works in debug builds only.
 - Names and addresses live in `rivet.config.json`. Run `npm run check:config` after changing them.
 - Text people read: short, plain sentences that say what to do next.

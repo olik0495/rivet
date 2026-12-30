@@ -43,8 +43,6 @@ mod system {
             if !cfg!(debug_assertions) {
                 note.app_id(&sender);
             }
-            #[cfg(target_os = "linux")]
-            note.action("default", "Open");
             let mut clicked = false;
             let shown = note.show().map_err(|e| e.to_string())?;
             let listen = |answer: &NotificationResponse| {

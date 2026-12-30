@@ -5,7 +5,7 @@ use crate::{
     error::{ApiError, Res},
     feeds,
     hub::Live,
-    posts, users,
+    posts, stories, users,
 };
 use rivet_types::{
     api::{AdminAction, NewReport, PAGE_SIZE, Page, Report, SuggestUsername},
@@ -168,6 +168,14 @@ pub async fn remove_post(db: &Db, me: &Viewer, post_id: i64) -> Res<()> {
         close(db, me, "removed", "post_id", post_id)?,
         log(db, me, "remove_post", &format!("post:{post_id}"))?,
     ];
+    let results = me.commit(db, changes).await?;
+    if rows::<Id>(&results[0])?.is_empty() { Err(ApiError::not_found()) } else { Ok(()) }
+}
+
+pub async fn remove_story(db: &Db, me: &Viewer, story_id: i64) -> Res<()> {
+    me.require_admin()?;
+    let changes =
+        vec![stories::remove(db, story_id, None)?, log(db, me, "remove_story", &format!("story:{story_id}"))?];
     let results = me.commit(db, changes).await?;
     if rows::<Id>(&results[0])?.is_empty() { Err(ApiError::not_found()) } else { Ok(()) }
 }

@@ -1,5 +1,5 @@
 //! Keeps the private key in the system's own protected storage: Credential
-//! Manager on Windows, Secret Service on Linux, Keystore on Android. There is
+//! Manager on Windows, Keystore on Android. There is
 //! deliberately no plain-file fallback.
 use keyring_core::{Entry, Error};
 use rivet_client::{ClientError, Keypair};
@@ -10,13 +10,8 @@ pub struct Vault {
 }
 
 fn failed(error: Error) -> ClientError {
-    let hint = if cfg!(target_os = "linux") {
-        "Rivet couldn't reach your system keychain. Install and unlock GNOME Keyring or KWallet, then try again."
-    } else {
-        "Rivet couldn't use this device's protected key storage."
-    };
     eprintln!("key storage: {error}");
-    ClientError::new("keychain", hint)
+    ClientError::new("keychain", "Rivet couldn't use this device's protected key storage.")
 }
 
 impl Vault {
@@ -29,8 +24,6 @@ impl Vault {
         if keyring_core::get_default_store().is_none() {
             #[cfg(windows)]
             let store = windows_native_keyring_store::Store::new();
-            #[cfg(target_os = "linux")]
-            let store = zbus_secret_service_keyring_store::Store::new();
             #[cfg(target_os = "android")]
             let store = android_native_keyring_store::Store::new();
             keyring_core::set_default_store(store.map_err(failed)?);

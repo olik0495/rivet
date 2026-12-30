@@ -92,6 +92,11 @@ pub fn credit(input: &str) -> Result<String, &'static str> {
     Ok(text(input, MAX_CREDIT_CHARS, "Credits can be up to 120 characters.")?.replace('\n', " "))
 }
 
+/// The words on a story.
+pub fn story_text(input: &str) -> Result<String, &'static str> {
+    text(input, MAX_CREDIT_CHARS, "The text on a story can be up to 120 characters.")
+}
+
 pub fn report_detail(input: &str) -> Result<String, &'static str> {
     text(input, MAX_REPORT_CHARS, "Report details can be up to 300 characters.")
 }

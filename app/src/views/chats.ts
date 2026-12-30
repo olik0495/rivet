@@ -1,13 +1,16 @@
-import { asError, read, sendMessage, typing, write } from "../api";
+import { asError, read, saved, sendMessage, typing, write } from "../api";
 import { menu, report, type MenuItem } from "../dialogs";
 import { h, icon, toast } from "../dom";
 import { avatar, clock, day, fullTime, number, rich, time } from "../format";
 import { clearUnread, file, inbox, isOnline, refreshInbox, talk, watching } from "../live";
 import { arrive, empty, failure, skeleton, staleNote } from "../list";
+import { swipeToReply } from "../gestures";
 import { block } from "../post";
+import { openStories } from "../stories";
+import { state as app } from "../state";
 import { fromPicture, isMine, keep, openSticker, sticker, stickerPanel } from "../stickers";
 import { back, go, type View } from "../router";
-import type { Chat, ChatMessage, Conversation, LiveEvent, Page, Quoted, User } from "../types";
+import type { Chat, ChatMessage, Conversation, LiveEvent, Page, Quoted, Stories, User } from "../types";
 
 /** Listens while a screen is showing, and stops when it isn't. */
 function listening(on: Record<string, (detail: never) => void>, showing?: () => void, gone?: () => void): Pick<View, "enter" | "leave"> {
@@ -140,6 +143,13 @@ export function chat(handle: string): View {
       to.sticker && !to.gone ? sticker(to.sticker) : null);
   }
 
+  /** Opens the story a message is about, if it's still there. */
+  async function showStory(id: number, mine: boolean, from: HTMLElement): Promise<void> {
+    const found = await read<Page<Stories>>({ kind: "stories_of", handle: mine ? handle : app.me!.handle }).then(({ data }) => data.items[0], () => undefined);
+    const story = found?.items.find((s) => s.id === id);
+    if (story) openStories([{ ...found!, items: [story] }], 0, from); else toast("That story is gone.");
+  }
+
   /** Goes to the message that was answered, if it's still loaded. */
   function show(id: number): void {
     const el = drawn.get(id);
@@ -167,6 +177,7 @@ export function chat(handle: string): View {
     const button = h("button", { class: "round", "aria-label": "Message options", onclick: () => options(button, message) }, icon("more"));
     const back = h("button", { class: "round", "aria-label": "Reply", title: "Reply", onclick: () => { if (message.id > 0 && !form.hidden) reply(message); } }, icon("reply"));
     const above = message.reply ? h("button", { class: "quoted", type: "button", "aria-label": "Go to the message this answers", onclick: (e: Event) => { e.stopPropagation(); show(message.reply!.id); } }, quote(message.reply)) : null;
+    const about = message.story ? h("button", { class: "about-story", type: "button", onclick: (e: Event) => void showStory(message.story!, message.mine, e.currentTarget as HTMLElement) }, message.mine ? `You answered ${user.display_name}'s story` : "Answered your story") : null;
     if (message.sticker) {
       const open = h("button", { class: "bubble sent-sticker", title: fullTime(message.created_at), "aria-label": "Open sticker", onclick: () => openSticker(message.sticker!) }, sticker(message.sticker));
       return h("div", { class: `msg${message.mine ? " mine" : ""}`, "data-message": message.id }, above ? h("div", { class: "answer" }, above, open) : open, button, back);
@@ -174,7 +185,7 @@ export function chat(handle: string): View {
     const bubble = h("div", { class: "bubble", title: fullTime(message.created_at) }, above, message.text === null ? h("em", null, "This message can't be shown.") : rich(message.text));
     // Three emoji or fewer stand on their own.
     if (message.text && !above && /^(?:\p{Extended_Pictographic}(?:\uFE0F|\u200D\p{Extended_Pictographic}|\p{Emoji_Modifier})*\s*){1,3}$/u.test(message.text)) bubble.classList.add("big");
-    const el = h("div", { class: `msg${message.mine ? " mine" : ""}`, "data-message": message.id }, bubble, button, back);
+    const el = h("div", { class: `msg${message.mine ? " mine" : ""}`, "data-message": message.id }, about ? h("div", { class: "answer" }, about, bubble) : bubble, button, back);
     bubble.addEventListener("click", (e) => { if (!(e.target as Element).closest("a")) el.classList.toggle("picked"); });
     return el;
   }
@@ -302,6 +313,8 @@ export function chat(handle: string): View {
     void fromPicture(file, (reference) => void put({ text: null, sticker: reference }));
   });
 
+  swipeToReply(lines, (id) => { const message = messages.find((m) => m.id === id); if (message && !form.hidden) reply(message); });
+
   text.addEventListener("focus", () => { if (matchMedia("(hover: none)").matches) openPanel(false); });
 
   const allow = (on: boolean) => { form.hidden = !on; if (!on) openPanel(false); closed.hidden = on; };
@@ -345,10 +358,27 @@ export function chat(handle: string): View {
     if (loading) return;
     loading = true;
     const before = messages.filter((m) => m.id > 0).map((m) => m.id);
-    if (!quiet) lines.replaceChildren(skeleton(3));
+    let early = false; // the saved copy is on screen
+    if (!quiet) {
+      const wait = setTimeout(() => { if (loading && !early) lines.replaceChildren(skeleton(3)); }, 90);
+      saved<Conversation>({ kind: "chat", handle }).then((old) => {
+        if (!old?.items.length || !loading || messages.length) return;
+        early = true;
+        clearTimeout(wait);
+        user = old.user;
+        drawWho(); allow(old.can_chat);
+        reached(old.delivered ?? 0, old.read ?? 0);
+        const nodes = [...old.items].reverse().map((m) => { const el = line(m); drawn.set(m.id, el); messages.push(m); return el; });
+        lines.replaceChildren(...nodes);
+        arrange();
+        toEnd(false);
+      }, () => {});
+    }
     try {
       const loaded = await read<Conversation>({ kind: "chat", handle });
       loading = false;
+      // With the saved copy there, only what's new has to be added.
+      if (early && !loaded.stale) { quiet = true; before.push(...messages.filter((m) => m.id > 0).map((m) => m.id)); next = loaded.data.next; watch.unobserve(top); if (next !== null) watch.observe(top); }
       user = loaded.data.user;
       drawWho(); drawStatus(); allow(loaded.data.can_chat);
       reached(loaded.data.delivered ?? 0, loaded.data.read ?? 0);
@@ -358,7 +388,7 @@ export function chat(handle: string): View {
         const oldest = loaded.data.next === null ? 0 : loaded.data.items.at(-1)?.id ?? 0;
         if (!loaded.stale) before.filter((id) => id >= oldest && !there.has(id)).forEach(remove);
         const last = [...messages].reverse().find((m) => m.id > 0)?.id ?? 0;
-        if (loaded.data.items.length && loaded.data.items.at(-1)!.id <= last + 1) { loaded.data.items.filter((m) => m.id > last).reverse().forEach((m) => add(m)); seen(); return; }
+        if (loaded.data.items.length && loaded.data.items.at(-1)!.id <= last + 1) { loaded.data.items.filter((m) => m.id > last).reverse().forEach((m) => add(m)); seen(); if (early && matchMedia("(hover: hover)").matches && loaded.data.can_chat) text.focus(); return; }
         if (!loaded.data.items.length) return;
       }
       const unsent = messages.filter((m) => m.id < 0).map((m) => [m, drawn.get(m.id)!] as const);

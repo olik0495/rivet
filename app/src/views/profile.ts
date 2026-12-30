@@ -4,11 +4,12 @@ import { busy, h, icon, toast } from "../dom";
 import { choosePicture, updateMe } from "../face";
 import { banner, changeBanner } from "../banner";
 import { avatar, number, rich } from "../format";
-import { empty, loader, pagedList } from "../list";
+import { empty, loader, pagedList, type List } from "../list";
 import { forget } from "../live";
 import { block } from "../post";
 import { back, refresh, type View } from "../router";
 import { state } from "../state";
+import { ringFor } from "../stories";
 import type { Me, Profile, Tab, Toggled, User } from "../types";
 import { clipGrid, postList, tabs, userRow } from "./feeds";
 
@@ -109,9 +110,11 @@ function head(p: Profile): HTMLElement {
   const actions = p.is_me
     ? [h("button", { class: "button quiet", onclick: editProfile }, "Edit profile"), h("a", { class: "round", href: "#/settings", "aria-label": "Settings" }, icon("settings"))]
     : [p.viewer_blocks ? unblock(p.handle) : p.blocks_viewer || p.suspended ? null : followButton(p, followers), more];
+  const face = h("div", { class: "face-big" }, avatar(p), p.is_me ? h("button", { class: "round", "aria-label": "Change picture", title: "Change picture", onclick: () => choosePicture() }, icon("camera")) : null);
+  if (!p.suspended && !p.viewer_blocks && !p.blocks_viewer) ringFor(p, face);
   return h("section", { class: "profile" }, h("div", { class: "banner-box" }, banner(p),
     p.is_me ? h("button", { class: "round", "aria-label": "Change banner", title: "Change banner", onclick: () => changeBanner(p) }, icon("camera")) : null), h("div", { class: "row" },
-    h("div", { class: "face-big" }, avatar(p), p.is_me ? h("button", { class: "round", "aria-label": "Change picture", title: "Change picture", onclick: () => choosePicture() }, icon("camera")) : null),
+    face,
     h("span", { class: "grow" }), actions),
     h("h2", null, p.display_name), h("p", { class: "handle" }, `@${p.handle}`, h("span", { class: "tag on" }, "Online"), p.follows_viewer ? h("span", { class: "tag" }, "Follows you") : null, p.rename_to ? h("span", { class: "tag" }, `Asked to become @${p.rename_to}`) : null),
     p.bio ? h("p", { class: "body" }, rich(p.bio)) : null,
@@ -126,6 +129,7 @@ function head(p: Profile): HTMLElement {
 export function profile(handle: string, tabName?: string): View {
   const tab: Tab = tabName === "replies" || tabName === "clips" ? tabName : "posts";
   const mine = handle === state.me?.handle;
+  let list: List | undefined; // stays when the profile above it is drawn again
   const body = loader<Profile>({ kind: "profile", handle }, (p) => {
     const top = head(p);
     if (p.suspended) return [top, empty("Account suspended", "This account broke the content rules.")];
@@ -136,7 +140,7 @@ export function profile(handle: string, tabName?: string): View {
       mine && state.me!.has_password === false
         ? h("div", { class: "note" }, h("span", null, "Set a password, so you can log in on other devices and don't lose your account."), h("button", { class: "link", onclick: () => changePassword(refresh) }, "Set a password")) : null,
       top, tabs("Profile", [["Posts", base, tab === "posts"], ["Replies", `${base}/replies`, tab === "replies"], ["Clips", `${base}/clips`, tab === "clips"]]),
-      (tab === "clips" ? clipGrid : postList)((cursor) => ({ kind: "profile_posts", handle, tab, cursor }), () =>
+      list ??= (tab === "clips" ? clipGrid : postList)((cursor) => ({ kind: "profile_posts", handle, tab, cursor }), () =>
         empty(`No ${tab} yet`, mine ? "What you share will show up here." : `@${p.handle} hasn't shared any ${tab}.`)),
     ];
   }, 2);

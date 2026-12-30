@@ -29,6 +29,9 @@ fn shown(key: &Keypair, peer: &str, public_key: &str, message: &Value) -> Value 
         out["reply"] = opened(key, peer, public_key, &message["reply"]);
         out["reply"]["gone"] = json!(message["reply"]["body"].is_null());
     }
+    if message["story"].is_i64() {
+        out["story"] = message["story"].clone();
+    }
     out
 }
 
@@ -96,6 +99,7 @@ pub async fn send_message(
     text: Option<String>,
     sticker: Option<String>,
     reply_to: Option<i64>,
+    story: Option<i64>,
 ) -> Res<Value> {
     let key = state.key().await?;
     let handle = rivet_types::validate::handle(&handle).map_err(|m| ClientError::new("invalid", m))?;
@@ -112,9 +116,12 @@ pub async fn send_message(
         Some(reference) => {
             let sticker =
                 Sticker::parse(&reference).ok_or_else(|| ClientError::new("invalid", "That sticker can't be used."))?;
-            NewMessage { body: sticker.seal(&key, &public_key)?, sticker: Some(sticker.id), reply_to }
+            NewMessage { body: sticker.seal(&key, &public_key)?, sticker: Some(sticker.id), reply_to, story }
         }
-        None => NewMessage { body: chat::seal(&key, &public_key, &text.unwrap_or_default())?, sticker: None, reply_to },
+        None => {
+            let body = chat::seal(&key, &public_key, &text.unwrap_or_default())?;
+            NewMessage { body, sticker: None, reply_to, story }
+        }
     };
     let sent: Message = state.api.call(&key, "POST", &path, Some(&new)).await?;
     Ok(shown(&key, &handle, &public_key, &json!(sent)))

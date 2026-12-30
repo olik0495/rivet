@@ -59,13 +59,14 @@ struct Row {
     body: String,
     created_at: i64,
     reply_to: Option<i64>,
+    story_id: Option<i64>,
     quoted_from: Option<String>,
     quoted_body: Option<String>,
 }
 
 fn message(row: Row) -> Message {
     let reply = row.reply_to.map(|id| Quoted { id, from: row.quoted_from, body: row.quoted_body });
-    Message { id: row.id, from: row.sender, body: row.body, created_at: row.created_at, reply }
+    Message { id: row.id, from: row.sender, body: row.body, created_at: row.created_at, reply, story: row.story_id }
 }
 
 /// A saved streak is over when its last day was before yesterday.
@@ -110,7 +111,9 @@ pub async fn list(env: &Env, db: &Db, me: &Viewer) -> Res<Page<Chat>> {
         .map(|r| {
             let from = if r.sender_id == Some(me.id) { me.handle.clone() } else { r.handle.clone() };
             let last = match (r.id, r.body, r.created_at) {
-                (Some(id), Some(body), Some(created_at)) => Some(Message { id, from, body, created_at, reply: None }),
+                (Some(id), Some(body), Some(created_at)) => {
+                    Some(Message { id, from, body, created_at, reply: None, story: None })
+                }
                 _ => None,
             };
             Chat {
@@ -174,7 +177,7 @@ pub async fn friend_list(db: &Db, me: &Viewer, cursor: Option<i64>) -> Res<Page<
 pub async fn open(db: &Db, me: &Viewer, handle: &str, cursor: Option<i64>) -> Res<Conversation> {
     let peer = peer(db, me, handle).await?;
     let sql = format!(
-        "SELECT m.id, s.handle AS sender, m.body, m.created_at, m.reply_to, \
+        "SELECT m.id, s.handle AS sender, m.body, m.created_at, m.reply_to, m.story_id, \
          CASE q.sender_id WHEN m.sender_id THEN s.handle ELSE \
            (SELECT handle FROM users WHERE id = q.sender_id) END AS quoted_from, q.body AS quoted_body \
          FROM messages m JOIN users s ON s.id = m.sender_id \
@@ -222,10 +225,11 @@ pub async fn send(env: &Env, db: &Db, me: &Viewer, handle: &str, new: NewMessage
     // Checked again inside the write, in case one of them just unfollowed.
     let insert = db.stmt(
         &format!(
-            "INSERT INTO messages (low_id, high_id, sender_id, body, created_at, sticker_id, reply_to) \
+            "INSERT INTO messages (low_id, high_id, sender_id, body, created_at, sticker_id, reply_to, story_id) \
              SELECT MIN(?1, ?2), MAX(?1, ?2), ?1, ?3, ?4, ?5, \
-               (SELECT id FROM messages WHERE id = ?6 AND low_id = MIN(?1, ?2) AND high_id = MAX(?1, ?2)) \
-             WHERE {} RETURNING id",
+               (SELECT id FROM messages WHERE id = ?6 AND low_id = MIN(?1, ?2) AND high_id = MAX(?1, ?2)), \
+               (SELECT id FROM stories WHERE id = ?7 AND author_id = ?2 AND created_at > ?4 - 86400) \
+             WHERE {} RETURNING id, story_id",
             friends("?2")
         ),
         &[
@@ -235,6 +239,7 @@ pub async fn send(env: &Env, db: &Db, me: &Viewer, handle: &str, new: NewMessage
             V::I(created_at),
             V::O(new.sticker.as_deref()),
             V::I(new.reply_to.unwrap_or(0)),
+            V::I(new.story.unwrap_or(0)),
         ],
     )?;
     let own = db.stmt("SELECT display_name, public_key FROM users WHERE id = ?1", &[V::I(me.id)])?;
@@ -252,8 +257,9 @@ pub async fn send(env: &Env, db: &Db, me: &Viewer, handle: &str, new: NewMessage
     }
     let results = me.commit(db, work).await?;
     #[derive(Deserialize)]
-    struct Id {
+    struct Sent {
         id: i64,
+        story_id: Option<i64>,
     }
     #[derive(Deserialize)]
     struct Own {
@@ -265,7 +271,7 @@ pub async fn send(env: &Env, db: &Db, me: &Viewer, handle: &str, new: NewMessage
         streak: i64,
         streak_day: i64,
     }
-    let Some(Id { id }) = rows(&results[0])?.into_iter().next() else {
+    let Some(Sent { id, story_id }) = rows(&results[0])?.into_iter().next() else {
         return Err(ApiError::new(403, "not_friends", "You can only chat with people who follow you back."));
     };
     #[derive(Deserialize)]
@@ -282,7 +288,7 @@ pub async fn send(env: &Env, db: &Db, me: &Viewer, handle: &str, new: NewMessage
         from: Some(if o.sender_id == me.id { me.handle.clone() } else { peer.handle.clone() }),
         body: Some(o.body),
     });
-    let sent = Message { id, from: me.handle.clone(), body: new.body, created_at, reply };
+    let sent = Message { id, from: me.handle.clone(), body: new.body, created_at, reply, story: story_id };
     let days =
         rows::<Days>(&results[2])?.into_iter().next().map(|d| streak(d.streak, d.streak_day)).unwrap_or_default();
     if let Some(own) = rows::<Own>(&results[1])?.into_iter().next() {

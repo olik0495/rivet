@@ -323,6 +323,20 @@ async fn read(state: tauri::State<'_, State>, request: Read) -> Res<Loaded> {
     Ok(loaded)
 }
 
+/// What was saved the last time, so that a screen has something to show while
+/// the real answer is on its way.
+#[tauri::command]
+async fn saved(state: tauri::State<'_, State>, request: Read) -> Res<Option<Loaded>> {
+    let key = state.key().await?;
+    if !request.is_cacheable() {
+        return Ok(None);
+    }
+    let Some((text, saved_at)) = state.cache.get(&request.path()) else { return Ok(None) };
+    let Ok(mut data) = serde_json::from_str(&text) else { return Ok(None) };
+    chats::read_answer(&state, &key, &request, &mut data);
+    Ok(Some(Loaded { data, stale: None, saved_at: Some(saved_at) }))
+}
+
 #[tauri::command]
 async fn write(state: tauri::State<'_, State>, request: Write) -> Res<Value> {
     let key = state.key().await?;
@@ -456,6 +470,7 @@ pub fn run() {
         logout,
         delete_account,
         read,
+        saved,
         write,
         chats::send_message,
         live::live_start,
@@ -473,6 +488,7 @@ pub fn run() {
         uploads::file_add,
         uploads::file_drop,
         uploads::share,
+        uploads::share_story,
         uploads::upload_banner,
         check_clip,
         check_update,
@@ -494,6 +510,7 @@ pub fn run() {
         logout,
         delete_account,
         read,
+        saved,
         write,
         chats::send_message,
         live::live_start,
@@ -511,6 +528,7 @@ pub fn run() {
         uploads::file_add,
         uploads::file_drop,
         uploads::share,
+        uploads::share_story,
         uploads::upload_banner,
         check_clip,
         check_update,

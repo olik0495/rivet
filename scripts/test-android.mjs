@@ -110,12 +110,29 @@ try {
   await phone.until("location.hash === '' || location.hash === '#/home'", "back to the home screen");
   step("like, repost, and the back button closes menus and goes back");
   const wide = [];
-  for (const screen of ["/home", "/home/popular", "/explore/clips", "/clips", `/u/${uma}`, "/settings", "/chats", "/chat/bruno", "/p/1", "/search?q=bruno"]) {
+  for (const screen of ["/home", "/home/popular", "/explore/clips", "/clips", `/u/${uma}`, "/settings", "/activity", "/chats", "/chat/bruno", "/p/1", "/search?q=bruno"]) {
     await phone.go(screen);
     await sleep(400);
     if (await phone.eval("return document.documentElement.scrollWidth > innerWidth || document.querySelector('#view').scrollWidth > innerWidth")) wide.push(screen);
   }
   check(!wide.length, `no screen is wider than the phone${wide.length ? `: ${wide}` : ""}`);
+  // With a finger: the next tab, and pulling down for something new. A busy emulator drops a swipe now and then.
+  const drag = async (x1, y1, x2, y2, done, what, ms = 260) => {
+    for (let tries = 0; tries < 4; tries++) {
+      phone.shell(`input swipe ${[x1 * size[0], y1 * size[1], x2 * size[0], y2 * size[1], ms].map(Math.round).join(" ")}`);
+      try { return await phone.until(done, what, 4000); } catch (e) { if (tries === 3) throw e; }
+    }
+  };
+  await phone.go("/home");
+  await phone.until("document.querySelector('.list .post')", "the feed");
+  await drag(.8, .6, .2, .6, "location.hash === '#/home/popular'", "a swipe to open Popular");
+  await sleep(500);
+  await drag(.2, .6, .8, .6, "location.hash === '#/home'", "a swipe back to Following");
+  await sleep(500);
+  await phone.eval("window.pulled = 0; new MutationObserver(() => { if (document.querySelector('.pull.turning')) window.pulled = 1; }).observe(document.querySelector('.pull'), { attributes: true })");
+  await drag(.5, .4, .5, .8, "window.pulled === 1", "pulling down to refresh", 500);
+  await phone.until("!document.querySelector('.pull.turning')", "the refresh to end");
+  step("swiping goes to the next tab, and pulling down refreshes");
   await phone.go("/settings");
   await shot("05-settings");
   await phone.click(".setting .button", "Check for updates");
@@ -139,7 +156,7 @@ try {
   step("a profile picture from the phone's photos");
 
   // A photo and a video, through the same window. The video gets converted on the phone.
-  const post = async (label, file, wanted) => {
+  const post = async (label, file, wanted, clip = false) => {
     const there = `/sdcard/${label === "Add photos" ? "Pictures" : "Movies"}/${file.split(/[\\/]/).at(-1)}`;
     phone.adb("push", file, there);
     phone.shell(`touch ${there}; am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://${there}`);
@@ -153,6 +170,12 @@ try {
     if (label === "Add photos") await phone.tapSystem((n) => /^(add|done|select|open)( \(\d+\))?$/i.test(n.text), "the button to add it").catch(() => {});
     await phone.until("document.querySelector('.added img, .added video')", "the preview", 90000);
     await phone.fill("dialog textarea", wanted);
+    await sleep(1200); // the keyboard slides in over the choice
+    if (clip) {
+      await phone.click(".places label:last-child", "Clips");
+      await phone.until("document.querySelector('.places input[value=clips]').checked", "Clips to be chosen");
+      await shot("23-clips-or-post");
+    }
     await phone.click("dialog button[type=submit]", "Post");
     await phone.until("!document.querySelector('dialog[open]')", "the upload", 60000);
   };
@@ -162,9 +185,28 @@ try {
   await phone.until("document.querySelector('.photos img')?.naturalWidth > 0", "the photo", 15000);
   await shot("19-photo");
   step("a photo from the phone is uploaded and shows up");
+  // The same photo as a story, looked at and closed with a finger.
+  await phone.go("/home");
+  await phone.click(".you button", "Add story");
+  await phone.tapSystem((n) => n.text.startsWith("rivet-") || /^(Photo|Image|Media item) taken/i.test(n.label), "the photo in Android's window");
+  await phone.until("document.querySelector('.story-new img')", "the photo to be ready", 30000);
+  await phone.click(".story-form button", "Share story");
+  await phone.text("Your story is up for a day.", 30000);
+  await phone.click(".you button", "Your story");
+  await phone.until("document.querySelector('.shot img')?.naturalWidth > 0", "the story");
+  await sleep(800); // it grows out of the face
+  const fit = await phone.eval("const r = document.querySelector('.story-who').getBoundingClientRect(), f = document.querySelector('.story-foot').getBoundingClientRect(); return [r.top, f.bottom, f.right, innerHeight, innerWidth]");
+  check(fit[0] >= 0 && fit[1] <= fit[3] + 1 && fit[2] <= fit[4] + 1, `a story fits the screen (${fit.map(Math.round)})`);
+  await shot("21-story");
+  await phone.click(".story-who .round", "More");
+  await phone.click(".menu button", "Delete story");
+  phone.shell("input keyevent BACK");
+  await phone.until("!document.querySelector('dialog:not(.story)[open]')", "the question to close");
+  await drag(.5, .35, .5, .85, "!document.querySelector('dialog[open]')", "pulling the story down to close it");
+  step("a story from the phone's photos, closed by pulling it down");
   const film = await video(phone, join(state, "rivet-film.webm"), { width: 720, height: 1280 });
   const begun = Date.now();
-  await post("Add a video", film, "A video from my phone");
+  await post("Add a video", film, "A video from my phone", true);
   console.log(`  --  choosing, converting and uploading the video took ${((Date.now() - begun) / 1000).toFixed(1)} s`);
   await phone.go("/clips");
   await phone.until("document.querySelector('.clip')?.innerText.includes('A video from my phone') && document.querySelector('.clip video').currentTime > 0", "the video to play", 30000);
@@ -204,6 +246,15 @@ try {
   phone.shell("input keyevent BACK"); // hides the keyboard
   await sleep(600);
   check(await phone.eval("return /Read$/.test([...document.querySelectorAll('.stamp.mine')].at(-1).textContent)"), "your message says that it was read");
+  // Answering by swiping a message to the right.
+  const theirs = await phone.eval("const r = [...document.querySelectorAll('.msg[data-message]:not(.mine) .bubble')].at(-1).getBoundingClientRect(); return { x: (r.x + r.width / 2) * devicePixelRatio, y: (r.y + r.height / 2) * devicePixelRatio, web: devicePixelRatio }");
+  await drag(theirs.x / size[0], (theirs.y + phone.webView().y) / size[1], theirs.x / size[0] + .35, (theirs.y + phone.webView().y) / size[1], "!document.querySelector('.answering').hidden && document.querySelector('.answering').innerText.includes('You said')", "a swipe to answer that message");
+  await shot("22-swipe-reply");
+  await phone.click(".answering .round");
+  await sleep(500);
+  if (keyboard()) phone.shell("input keyevent BACK");
+  await sleep(600);
+  step("swiping a message to the right answers it");
   // A sticker, drawn with a finger.
   await phone.click(".talk-box .round", "Stickers");
   await phone.click(".sticker-add");

@@ -26,14 +26,18 @@ export interface Report {
 /** `text` is null when it can't be read. Messages on their way have ids below zero. */
 /** The message that another one answers. */
 export interface Quoted { id: number; mine: boolean; text: string | null; sticker?: string | null; /** It was taken back. */ gone?: boolean }
-export interface ChatMessage { id: number; mine: boolean; text: string | null; /** The reference of a sticker. */ sticker?: string | null; created_at: number; reply?: Quoted | null }
+export interface ChatMessage { id: number; mine: boolean; text: string | null; /** The reference of a sticker. */ sticker?: string | null; created_at: number; reply?: Quoted | null; /** The story this answers. */ story?: number | null }
+export interface Story { id: number; url: string; cover: string | null; video: boolean; text: string; /** How far down the text is, in percent. */ place: number; created_at: number; seen: boolean; /** Only on your own. */ views?: number }
+export interface Stories { user: User; can_chat: boolean; items: Story[] }
+export type ActivityKind = "like" | "reply" | "quote" | "repost" | "follow";
+export interface Activity { id: number; kind: ActivityKind; user: User; post_id: number | null; text: string; /** About your post: whether that was a reply. */ to_reply: boolean; image: string | null; is_clip: boolean; created_at: number; seen: boolean }
 /** Days in a row on which both wrote. Without `today` it goes out at midnight. */
 export interface Streak { days: number; today: boolean }
 export interface Chat { user: User; can_chat: boolean; unread: number; last: ChatMessage | null; streak?: Streak }
 export interface Conversation { user: User; can_chat: boolean; items: ChatMessage[]; next: number | null; /** The newest message that reached them, and the newest they read. */ delivered?: number; read?: number }
 export type LiveEvent =
   | { type: "hello"; online: string[] }
-  | { type: "offline" | "account" | "renamed" }
+  | { type: "offline" | "account" | "renamed" | "activity" }
   | { type: "presence"; handle: string; online: boolean }
   | { type: "typing" | "read"; handle: string }
   | { type: "message"; user: User; message: ChatMessage; streak?: Streak }
@@ -45,12 +49,12 @@ export interface Loaded<T> { data: T; stale: AppError | null; saved_at: number |
 export type Tab = "posts" | "replies" | "clips";
 type Cursor = { cursor?: number | null };
 export type Read =
-  | ({ kind: "home" | "recent" | "popular" | "clips" | "blocks" | "reports" | "friends" } & Cursor)
-  | { kind: "chats" | "stickers" }
+  | ({ kind: "home" | "recent" | "popular" | "clips" | "blocks" | "reports" | "friends" | "activity" } & Cursor)
+  | { kind: "chats" | "stickers" | "stories" | "unseen" }
   | ({ kind: "chat"; handle: string } & Cursor)
   | { kind: "thread"; id: number }
-  | ({ kind: "replies"; id: number } & Cursor)
-  | { kind: "profile"; handle: string }
+  | ({ kind: "conversation" | "viewers"; id: number } & Cursor)
+  | { kind: "profile" | "stories_of"; handle: string }
   | ({ kind: "profile_posts"; handle: string; tab: Tab } & Cursor)
   | ({ kind: "followers" | "following"; handle: string } & Cursor)
   | ({ kind: "search_posts"; q: string } & Cursor)
@@ -65,7 +69,9 @@ export type Write =
   | { kind: "follow" | "block" | "suspend"; handle: string; on: boolean }
   | { kind: "edit_profile"; profile: { display_name: string; bio: string } }
   | { kind: "seen_chat"; handle: string; last: number }
-  | { kind: "unsend"; id: number }
+  | { kind: "unsend" | "delete_story" | "remove_story"; id: number }
+  | { kind: "see_activity"; last: number }
+  | { kind: "seen_stories"; ids: number[] }
   | { kind: "show_online" | "show_following"; on: boolean }
   | { kind: "remove_picture" | "remove_banner" | "decline_username" }
   | { kind: "suggest_username"; handle: string; username: string }

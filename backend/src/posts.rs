@@ -1,4 +1,5 @@
 use crate::{
+    activity,
     auth::{Viewer, now},
     db::{Db, V, opt, rows},
     error::{ApiError, Res},
@@ -12,7 +13,7 @@ use rivet_types::{
     validate,
 };
 use serde::Deserialize;
-use worker::D1PreparedStatement;
+use worker::{D1PreparedStatement, Env};
 
 #[derive(Deserialize)]
 struct Id {
@@ -35,7 +36,7 @@ async fn target_author(db: &Db, me: &Viewer, post_id: i64) -> Res<i64> {
     found.map(|r| r.id).ok_or_else(ApiError::unavailable)
 }
 
-pub async fn create(db: &Db, me: &Viewer, new: NewPost) -> Res<FeedItem> {
+pub async fn create(env: &Env, db: &Db, me: &Viewer, new: NewPost) -> Res<FeedItem> {
     let body = validate::post_body(&new.body)?;
     // A clip is either an uploaded video or a link to one somewhere else.
     let clip = match (&new.video, new.media_url.as_deref()) {
@@ -66,9 +67,10 @@ pub async fn create(db: &Db, me: &Viewer, new: NewPost) -> Res<FeedItem> {
     if body.is_empty() && clip.is_none() && new.photos.is_empty() {
         return Err(ApiError::invalid("Write something first."));
     }
-    if let Some(id) = new.reply_to.or(new.quote_of) {
-        target_author(db, me, id).await?;
-    }
+    let answered = match new.reply_to.or(new.quote_of) {
+        Some(id) => Some(target_author(db, me, id).await?),
+        None => None,
+    };
     let mut files: Vec<(FileKind, &str)> = new.photos.iter().map(|p| (FileKind::Photo, p.id.as_str())).collect();
     if let Some(video) = &new.video {
         files.push((FileKind::Video, &video.id));
@@ -102,7 +104,15 @@ pub async fn create(db: &Db, me: &Viewer, new: NewPost) -> Res<FeedItem> {
         .transpose()?
         .and_then(|r| r.first().map(|r| r.id))
         .ok_or_else(|| ApiError::internal("no id"))?;
+    tell(env, me, answered).await;
     feeds::single(db, me, id).await
+}
+
+/// Shows the author of a post right away that something happened.
+async fn tell(env: &Env, me: &Viewer, author: Option<i64>) {
+    if let Some(author) = author.filter(|id| *id != me.id) {
+        activity::tell(env, author).await;
+    }
 }
 
 /// Empties the post but keeps its row, so replies and quotes can say the
@@ -137,20 +147,24 @@ async fn toggle(
     Ok(Toggled { active: on, count: rows::<Count>(&results[1])?.first().map_or(0, |c| c.count) })
 }
 
-pub async fn like(db: &Db, me: &Viewer, post_id: i64, on: bool) -> Res<Toggled> {
+pub async fn like(env: &Env, db: &Db, me: &Viewer, post_id: i64, on: bool) -> Res<Toggled> {
+    let mut author = None;
     let values = [V::I(me.id), V::I(post_id)];
     let change = if on {
-        target_author(db, me, post_id).await?;
+        author = Some(target_author(db, me, post_id).await?);
         db.stmt("INSERT OR IGNORE INTO likes (user_id, post_id) VALUES (?1, ?2)", &values)?
     } else {
         db.stmt("DELETE FROM likes WHERE user_id = ?1 AND post_id = ?2", &values)?
     };
-    toggle(db, me, change, "like_count", post_id, on).await
+    let result = toggle(db, me, change, "like_count", post_id, on).await?;
+    tell(env, me, author).await;
+    Ok(result)
 }
 
-pub async fn repost(db: &Db, me: &Viewer, post_id: i64, on: bool) -> Res<Toggled> {
+pub async fn repost(env: &Env, db: &Db, me: &Viewer, post_id: i64, on: bool) -> Res<Toggled> {
+    let mut author = None;
     let change = if on {
-        target_author(db, me, post_id).await?;
+        author = Some(target_author(db, me, post_id).await?);
         db.stmt(
             "INSERT INTO posts (author_id, repost_of, created_at) VALUES (?1, ?2, ?3) \
              ON CONFLICT (author_id, repost_of) WHERE repost_of IS NOT NULL DO NOTHING",
@@ -159,5 +173,7 @@ pub async fn repost(db: &Db, me: &Viewer, post_id: i64, on: bool) -> Res<Toggled
     } else {
         db.stmt("DELETE FROM posts WHERE author_id = ?1 AND repost_of = ?2", &[V::I(me.id), V::I(post_id)])?
     };
-    toggle(db, me, change, "repost_count", post_id, on).await
+    let result = toggle(db, me, change, "repost_count", post_id, on).await?;
+    tell(env, me, author).await;
+    Ok(result)
 }

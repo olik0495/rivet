@@ -69,7 +69,12 @@ try {
 
   await a.text("Create account");
   await shot(a, "01-welcome");
+  // A run that broke off can leave its keys behind, and signing up would use those again.
+  for (const app of [a, b]) await app.eval("await window.__TAURI_INTERNALS__.invoke('logout').catch(() => {})");
   await Promise.all([signUp(a, uma), signUp(b, theo)]);
+  const who = (app) => app.eval("return document.querySelector('.side [data-me]').getAttribute('href').slice(4)");
+  const [first, second] = [await who(a), await who(b)];
+  check(first === uma && second === theo, `each window has its own account: ${first}, ${second}`);
   step("two people signed up with a username and password");
 
   await a.go("/settings");
@@ -113,6 +118,12 @@ try {
   await a.click("dialog button[type=submit]", "Reply");
   await a.text("Reply posted");
   step("both accounts follow and reply to each other");
+  await a.until("document.querySelector('.branch .branch .post.nested')?.innerText.includes('replies work both ways')", "the answer right under the reply");
+  await b.go("/home");
+  await b.click(`.post[data-author="${uma}"] > .cover`);
+  await b.until("document.querySelector('.branch.root .below .post')?.innerText.includes('replies work both ways')", "the whole conversation on one page");
+  await b.until("document.querySelector('.branch.root > .post .tag')?.textContent === 'You'", "a mark on your own reply");
+  step("answers sit under the reply they belong to, without opening anything");
 
   await b.go("/home");
   await b.text(`Hello from Uma ${suffix}`);
@@ -131,6 +142,21 @@ try {
   await a.text(`Hello from Uma ${suffix}`);
   await shot(a, "07-search");
   step("search finds people and posts");
+
+  // The bell: what others did.
+  await a.until("Number(document.querySelector('.side a[href=\"#/activity\"] .badge:not([hidden])')?.textContent) >= 3", "the number next to Activity");
+  await a.go("/activity");
+  await a.text("liked your post");
+  await a.text("replied to your post");
+  await a.text("followed you");
+  await shot(a, "44-activity");
+  await a.until("document.querySelector('.side a[href=\"#/activity\"] .badge').hidden", "the news to count as seen");
+  check(await a.eval("return document.querySelectorAll('.event.new').length >= 3"), "what's new stays marked while you look");
+  await b.go("/activity");
+  await b.text("replied to your reply");
+  await b.click(".event-reply .cover");
+  await b.text("Great, replies work both ways.");
+  step("the activity page shows likes, replies and follows, and opens them");
 
   await a.go(`/u/${uma}`);
   await a.click(".profile .button", "Edit profile");
@@ -251,7 +277,7 @@ try {
   await shot(a, "32-stickers");
   step("a sticker can be made, sent, saved and sent back");
 
-  // Linux can't make WebP pictures, so the app has to manage with PNG.
+  // A web view that can't make WebP gives PNG, and the app has to manage with that.
   await b.eval("const real = HTMLCanvasElement.prototype.toDataURL; HTMLCanvasElement.prototype.toDataURL = function () { return real.call(this, 'image/png'); }");
   await b.pick(".sticker-add", "New", picture);
   for (const shape of ["Round", "Square", "Whole"]) await b.click(".shapes button", shape);
@@ -353,8 +379,7 @@ try {
   await shot(a, "31-settings");
   await b.go("/home");
   await b.go(`/u/${uma}`);
-  await b.until("document.querySelector('.counts')", "the profile");
-  check(await b.eval("return !document.querySelector('.counts a[href$=following]')"), "others can't open the list of people you follow");
+  await b.until("document.querySelector('.counts') && !document.querySelector('.counts a[href$=following]')", "the list of people Uma follows to be closed for others"); // the saved copy still has it for a moment
   await b.go(`/u/${uma}/following`);
   await b.text("keeps this private");
   await a.go(`/u/${uma}/following`);
@@ -456,7 +481,8 @@ try {
     await a.until("document.querySelector('.added.film video, .film video')", "the video's preview", 40000);
     await a.fill("dialog textarea", `${name} ${suffix}`);
     if (!mp4) await shot(a, "38-add-video");
-    else await a.eval("document.querySelector('.places input[value=feed]').click()");
+    check(await a.eval("return document.querySelector('.places input:checked').value === 'feed'"), "a video is a normal post unless you choose Clips");
+    if (!mp4) await a.click(".places label:last-child", "Clips");
     await a.click("dialog button[type=submit]", "Post");
     await a.until("!document.querySelector('dialog[open]')", "the video to be posted", 40000);
   }
@@ -469,6 +495,11 @@ try {
   await a.pick("dialog .round", "Add a video", photos[0]);
   await a.text("isn't a video");
   await a.click("dialog [aria-label=Close]");
+  for (const feed of ["/home", "/explore/recent", `/u/${uma}`]) {
+    await b.go(feed);
+    await b.until("document.querySelector('.list')?.innerText.includes('Straight from a phone')", `the post in ${feed}`);
+    check(await b.eval("return !document.querySelector('.list').innerText.includes('Converted')"), `a clip stays out of ${feed}`);
+  }
   await b.calm(false);
   await b.go("/clips");
   await b.until(`document.querySelector('.clip')?.innerText.includes('Converted') && document.querySelector('.clip video').currentTime > 0`, "the uploaded video to play", 20000);
@@ -491,8 +522,10 @@ try {
   await a.text("Banner saved.");
   await b.go(`/u/${uma}`);
   await b.until("document.querySelector('.banner-box .banner')", "the banner");
-  const drawing = async (app) => (await app.eval("return document.querySelector('.banner-box .banner').outerHTML")).replace(/(id="|url\(#)[^")]+/g, "$1"); // those are different on every screen
-  check(await b.eval("return !document.querySelector('.banner-box .round')") && await drawing(a) === await drawing(b), "others see the design you picked, and can't change it");
+  const drawing = async (app) => (await app.eval("return document.querySelector('.banner-box .banner')?.outerHTML ?? ''")).replace(/(id="|url\(#)[^")]+/g, "$1"); // those are different on every screen
+  const alike = async () => { const [mine, theirs] = [await drawing(a), await drawing(b)]; return !!mine && mine === theirs; };
+  for (let i = 0; i < 40 && !await alike(); i++) await new Promise((r) => setTimeout(r, 100)); // both pages are being drawn again
+  check(await b.eval("return !document.querySelector('.banner-box .round')") && await alike(), "others see the design you picked, and can't change it");
   await a.click(".banner-box .round", "Change banner");
   await a.pick("dialog .button", "Use a photo", photos[0]);
   await a.until("document.querySelector('.crop.wide')", "the photo to place");
@@ -508,7 +541,13 @@ try {
   await a.until("!document.querySelector('img.banner')", "the banner without a photo");
   await gone(7, "the old banner photo is deleted");
 
-  for (const text of ["Photos by Uma", "Converted", "Straight from a phone"]) {
+  await a.go(`/u/${uma}/clips`);
+  await a.click(".tile");
+  await a.click(".clip .act-more");
+  await a.click(".menu button", "Delete");
+  await a.click("dialog .danger", "Delete");
+  await a.text("This post is unavailable.");
+  for (const text of ["Photos by Uma", "Straight from a phone"]) {
     await a.go("/home");
     await a.go(`/u/${uma}`);
     await a.until(`[...document.querySelectorAll('.post')].some((p) => p.innerText.includes('${text}'))`, text);
@@ -519,6 +558,57 @@ try {
     await a.until("!document.querySelector('dialog[open]')", "the post to go");
   }
   await gone(0, "deleting posts deletes their files");
+
+  // Stories: a photo with words, and a video.
+  await a.go("/home");
+  await a.pick(".you button", "Add story", photos[1]);
+  await a.fill(".story-form input", `Story by Uma ${suffix}`);
+  await a.until("document.querySelector('.story-new img')", "the photo to be ready", 20000);
+  await shot(a, "45-new-story");
+  await a.click(".story-form button", "Share story");
+  await a.text("Your story is up for a day.", 20000);
+  await a.pick(".you .plus", "", await video(a, join(state, "s.webm")));
+  await a.until("document.querySelector('.story-new video')", "the video to be ready", 40000);
+  await a.click(".story-form button", "Share story");
+  await a.until("!document.querySelector('dialog[open]')", "the video story", 40000);
+  check(files().length === 3, "stories are uploaded: a photo, and a video with its cover");
+  await b.go("/chats");
+  await b.go("/home");
+  await b.click(`[data-story="${uma}"]:has(.ring.hot)`);
+  await b.until("document.querySelector('.shot img')?.naturalWidth > 0 && document.querySelector('.story-text').textContent.startsWith('Story by Uma')", "Uma's story");
+  await b.fill(".story-reply input", "Lovely morning");
+  await b.until("document.querySelector('.bars b').getAnimations()[0]?.playState === 'paused'", "the story to wait while you type");
+  await shot(b, "46-story");
+  await b.key("Enter", "Enter", 13);
+  await b.click(".story-reply button");
+  await b.text("Sent to your chat.");
+  await b.key("Escape", "Escape", 27);
+  await b.until("!document.querySelector('dialog')", "the story to close");
+  await b.click(`[data-story="${uma}"]`);
+  await b.until("document.querySelector('.shot video')?.currentTime > 0", "the video story, which is next", 20000);
+  await b.until("!document.querySelector('dialog[open]') && document.querySelector('[data-story] .ring.seen')", "it to end by itself, and the ring to go grey", 20000);
+  step("stories play one after the other, and close at the end");
+  await a.go(`/chat/${theo}`);
+  await a.click(".about-story", "Answered your story");
+  await a.until("document.querySelector('.shot img')?.naturalWidth > 0", "the story from the chat");
+  await a.key("Escape", "Escape", 27);
+  await a.until("!document.querySelector('dialog')", "the story to close");
+  await a.go("/home");
+  await a.click(".you button", "Your story");
+  await a.click(".story-views", "Seen by 1");
+  await a.until(`[...document.querySelectorAll('dialog')].at(-1).innerText.includes('@${theo}')`, "who saw it");
+  await shot(a, "47-seen-by");
+  await a.key("Escape", "Escape", 27);
+  await a.click(".story-who .round", "More");
+  await a.click(".menu button", "Delete story");
+  await a.click("dialog .danger", "Delete");
+  await a.text("Story removed.");
+  await gone(2, "a deleted story takes its photo along");
+  d1(state, ["execute", "rivet", "--command", "UPDATE stories SET created_at = created_at - 86401"]);
+  await b.go("/chats");
+  await b.go("/home");
+  await b.until("document.querySelector('.you') && !document.querySelector('[data-story]')", "yesterday's story to be gone");
+  step("an answer lands in the chat, you see who watched, and stories end after a day");
 
   // Clips: post one, and make sure only one ever plays.
   await a.calm(false);
@@ -536,7 +626,7 @@ try {
   await a.fill("dialog input[placeholder*='video.mp4']", "https://test-videos.co.uk/vids/sintel/mp4/h264/360/Sintel_360_10s_1MB.mp4");
   await a.fill("dialog input[placeholder*='Who made it']", "Sintel, Blender Foundation, CC BY 3.0");
   await a.click("dialog button[type=submit]", "Post");
-  await a.text("Posted.", 20000);
+  await a.text("Posted in Clips.", 20000);
   await a.cdp("Page.setInterceptFileChooserDialog", { enabled: false });
   step("web pages and dead links are refused, a direct MP4 is accepted");
   const clipsNow = "[...document.querySelectorAll('video')].map((v) => ({ playing: !v.paused && v.currentTime > 0, loaded: v.hasAttribute('src'), muted: v.muted, loop: v.loop }))";
@@ -560,9 +650,10 @@ try {
   await a.eval("history.back()");
   await a.until(`${clipsNow}[0]?.playing`, "playing again after going back");
 
-  // In a feed, only the clip that's most in view plays, without sound.
-  await a.go(`/u/${uma}`);
-  await a.until("document.querySelector('.post .clip-card')", "the clip on the profile");
+  // In a feed, only the video that's most in view plays, without sound.
+  d1(state, ["execute", "rivet", "--command", "INSERT INTO posts (author_id, kind, body, media_url, credit, created_at) SELECT author_id, 0, 'As a post', media_url, credit, unixepoch() FROM posts WHERE kind = 1 AND body LIKE 'Test clip%'"]);
+  await a.go("/u/bruno");
+  await a.until("document.querySelector('.post .clip-card')", "a video on a profile");
   await a.eval("document.querySelector('.post .clip-card').scrollIntoView({ block: 'center' })");
   await a.until("[...document.querySelectorAll('.post video')].filter((v) => !v.paused && v.currentTime > 0 && v.muted).length === 1", "the clip in the feed to play", 20000);
   await a.go("/explore/recent");

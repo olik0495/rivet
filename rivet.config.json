@@ -1,5 +1,4 @@
 {
   "repo": "olik0495/rivet",
-  "api_url": "https://rivet-api.lumen-stats.workers.dev",
-  "without_linux": "v0.1.4"
+  "api_url": "https://rivet-api.lumen-stats.workers.dev"
 }

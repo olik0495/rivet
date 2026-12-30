@@ -1,5 +1,5 @@
 // What arrives by itself: who is online, new messages, and "typing".
-import { asError, liveStart, liveStop, read } from "./api";
+import { asError, liveStart, liveStop, read, saved } from "./api";
 import { tell, wanted } from "./notifications";
 import { h, toast } from "./dom";
 import { forgetScreens } from "./router";
@@ -45,6 +45,7 @@ function goesOffline(handle: string): void {
 export const forget = (handle: string) => setOnline(handle, false);
 
 export async function refreshInbox(): Promise<void> {
+  if (!inbox.length) void saved<Page<Chat>>({ kind: "chats" }).then((old) => { if (old?.items.length && !inbox.length) { inbox = old.items; say("inbox"); } }, () => {});
   try {
     inbox = (await read<Page<Chat>>({ kind: "chats" })).data.items;
     say("inbox");
@@ -86,7 +87,7 @@ function hear(event: LiveEvent): void {
       clearTimeout(lost);
       lost = setTimeout(() => [...online].forEach(forget), 8000);
       break;
-    case "account": say("account"); break;
+    case "account": case "activity": say(event.type); break;
     case "renamed":
       void refreshInbox();
       forgetScreens();

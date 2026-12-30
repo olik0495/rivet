@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://api.github.com; object-src 'none'; base-uri 'none'" />
     <title>Rivet: short posts and vertical clips</title>
-    <meta name="description" content="A small, open microblog with a vertical clips feed, for Windows, Linux and Android. No email address, no ads." />
+    <meta name="description" content="A small, open microblog with a vertical clips feed, for Windows and Android. No email address, no ads." />
     <meta name="theme-color" content="#000000" />
     <link rel="icon" href="icon.png" />
     <link rel="stylesheet" href="site.css" />
@@ -23,10 +23,9 @@
           <p class="lead">A small, open microblog with a full-screen clips feed. Pick a username and a password, and you're in. No email address, no ads.</p>
           <div class="downloads" id="downloads">
             <a class="button" data-asset="windows" href="https://github.com/{{REPO}}/releases/latest"><b>Windows</b><small>Installer</small></a>
-            <a class="button" data-asset="appimage" href="https://github.com/{{REPO}}/releases/latest"><b>Linux</b><small>AppImage</small></a>
             <a class="button" data-asset="apk" href="https://github.com/{{REPO}}/releases/latest"><b>Android</b><small>APK</small></a>
           </div>
-          <p class="fine" id="release">Also as <a data-asset="deb" href="https://github.com/{{REPO}}/releases/latest">.deb</a> and <a data-asset="rpm" href="https://github.com/{{REPO}}/releases/latest">.rpm</a>. Every version is on the <a href="https://github.com/{{REPO}}/releases">releases page</a>.</p>
+          <p class="fine" id="release">Every version is on the <a href="https://github.com/{{REPO}}/releases">releases page</a>.</p>
         </div>
         <div class="shots">
           <img class="desk" src="desktop.png" width="1600" height="1000" alt="Rivet on a computer: a row of people, a box for a new post, and a post with three photos" />
@@ -37,7 +36,7 @@
       <section class="facts">
         <div><h2>Your password stays with you</h2><p>Rivet never sends your password to the server, only proof that you know it. That also means nobody can reset it, including us, so keep it somewhere safe. You can save a backup file in Settings, just in case.</p></div>
         <div><h2>Chat with friends</h2><p>When you follow each other you can write to each other, and a green dot shows who's around. Messages are encrypted on your device, so only the two of you can read them. Turn your own pictures into stickers: Rivet cuts them out for you. You also see when a message was read. Your phone or computer can tell you when someone writes.</p></div>
-        <div><h2>Photos and videos</h2><p>Post up to four photos, or a video of up to three minutes. Rivet makes them smaller on your device and leaves out where they were taken. You can also share a direct link to a video somewhere else.</p></div>
+        <div><h2>Photos and videos</h2><p>Post up to four photos or a video, share a video in Clips, or add a story that's gone after a day. Videos can be up to three minutes, in stories one. Rivet makes them smaller on your device and leaves out where they were taken. You can also share a direct link to a video somewhere else.</p></div>
         <div><h2>Room for everyone</h2><p>Rivet runs on free services with daily limits. On a very busy day it may show saved posts until midnight UTC.</p></div>
       </section>
 
@@ -47,11 +46,6 @@
           <h3>Windows</h3>
           <p>Windows will probably show a blue box that says "Windows protected your PC". That's SmartScreen, and it appears because Rivet isn't signed with a paid certificate, so Microsoft doesn't know who made it. The warning is a fair one: only continue if you downloaded the file from this page or from our releases page.</p>
           <p>To continue, choose <b>More info</b>, then <b>Run anyway</b>. Later updates are checked against Rivet's own signing key before they install.</p>
-        </article>
-        <article>
-          <h3>Linux</h3>
-          <p>Make the AppImage executable, then open it. Rivet needs a system keychain such as GNOME Keyring or KWallet to keep you logged in safely. To play MP4 clips with the .deb or .rpm, you may need extra GStreamer packages:</p>
-          <pre><code>sudo apt install gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav</code></pre>
         </article>
         <article>
           <h3>Android</h3>

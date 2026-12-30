@@ -15,6 +15,10 @@ const LIMIT: usize = PAGE_SIZE + 1;
 const POPULAR_CANDIDATES: usize = 1000;
 const POPULAR_KEPT: usize = 200;
 const MAX_ANCESTORS: usize = 10;
+/// How many levels of replies below a reply come with it, and how many posts
+/// one page of a conversation has at most.
+const MAX_DEPTH: usize = 6;
+const MAX_CONVERSATION: usize = 120;
 
 /// True in SQL when the viewer (?1) and this user can't see each other.
 pub fn blocked(user: &str) -> String {
@@ -25,7 +29,7 @@ pub fn blocked(user: &str) -> String {
 }
 
 /// True in SQL when this user's posts may be shown to the viewer.
-fn visible_author(user: &str) -> String {
+pub fn visible_author(user: &str) -> String {
     format!("EXISTS (SELECT 1 FROM users WHERE id = {user} AND status = 0) AND NOT {}", blocked(user))
 }
 
@@ -193,7 +197,7 @@ pub async fn home(db: &Db, me: &Viewer, cursor: Option<i64>) -> Res<Page<FeedIte
         "SELECT p.id, p.author_id, p.repost_of, -p.id FROM \
            (SELECT followee_id AS uid FROM follows WHERE follower_id = ?1 UNION ALL SELECT ?1) f \
          JOIN posts p ON p.id IN (SELECT x.id FROM posts x INDEXED BY posts_author_top \
-           WHERE x.author_id = f.uid AND x.id < ?2 AND x.id >= ?3 AND x.reply_to IS NULL AND x.deleted_at IS NULL \
+           WHERE x.author_id = f.uid AND x.id < ?2 AND x.id >= ?3 AND x.reply_to IS NULL AND x.deleted_at IS NULL AND x.kind = 0 \
            ORDER BY x.id DESC LIMIT {LIMIT}) \
          WHERE {} AND (p.repost_of IS NULL OR NOT {}) \
          ORDER BY p.id DESC LIMIT {LIMIT}",
@@ -214,7 +218,7 @@ pub async fn home(db: &Db, me: &Viewer, cursor: Option<i64>) -> Res<Page<FeedIte
 pub async fn explore_recent(db: &Db, me: &Viewer, cursor: Option<i64>) -> Res<Page<FeedItem>> {
     let page = format!(
         "SELECT p.id, p.author_id, NULL, -p.id FROM posts p INDEXED BY posts_explore \
-         WHERE p.id < ?2 AND p.reply_to IS NULL AND p.repost_of IS NULL AND p.deleted_at IS NULL AND {} \
+         WHERE p.id < ?2 AND p.reply_to IS NULL AND p.repost_of IS NULL AND p.deleted_at IS NULL AND p.kind = 0 AND {} \
          ORDER BY p.id DESC LIMIT {LIMIT}",
         visible_author("p.author_id")
     );
@@ -252,7 +256,7 @@ pub async fn explore_popular(db: &Db, me: &Viewer, cursor: Option<i64>) -> Res<P
                (SELECT id, (1 + like_count + reply_count + 2 * repost_count + 2 * quote_count) AS points, \
                        2 + max(0, ?1 - created_at) / 3600 AS age \
                 FROM posts INDEXED BY posts_explore \
-                WHERE reply_to IS NULL AND repost_of IS NULL AND deleted_at IS NULL \
+                WHERE reply_to IS NULL AND repost_of IS NULL AND deleted_at IS NULL AND kind = 0 \
                 ORDER BY id DESC LIMIT {POPULAR_CANDIDATES}) \
                ORDER BY points * 100000 / (age * age) DESC, id DESC LIMIT {POPULAR_KEPT}) WHERE true \
              ON CONFLICT (name) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at"
@@ -274,7 +278,7 @@ pub async fn explore_popular(db: &Db, me: &Viewer, cursor: Option<i64>) -> Res<P
 
 pub async fn profile(db: &Db, me: &Viewer, user_id: i64, tab: &str, cursor: Option<i64>) -> Res<Page<FeedItem>> {
     let (index, filter) = match tab {
-        "posts" => ("posts_author_top", "p.reply_to IS NULL"),
+        "posts" => ("posts_author_top", "p.reply_to IS NULL AND p.kind = 0"),
         "replies" => ("posts_author_replies", "p.reply_to IS NOT NULL"),
         "clips" => ("posts_author_clips", "p.kind = 1"),
         _ => return Err(ApiError::invalid("Unknown profile tab.")),
@@ -297,6 +301,43 @@ pub async fn replies(db: &Db, me: &Viewer, post_id: i64, cursor: Option<i64>) ->
         visible_author("p.author_id")
     );
     Ok(paginate(me, fill(db, &page, &[V::I(me.id), V::I(post_id), V::I(cursor.unwrap_or(0))]).await?))
+}
+
+/// One page of replies together with the replies below them, so that a whole
+/// conversation can be drawn at once. The items come in no useful order beyond
+/// their ids: `reply_to` says where each one belongs.
+pub async fn conversation(db: &Db, me: &Viewer, post_id: i64, cursor: Option<i64>) -> Res<Page<FeedItem>> {
+    let page = format!(
+        "WITH RECURSIVE down (id, author_id, depth) AS ( \
+           SELECT * FROM (SELECT p.id, p.author_id, 0 FROM posts p INDEXED BY posts_replies \
+             WHERE p.reply_to = ?2 AND p.id > ?3 AND p.reply_to IS NOT NULL AND p.deleted_at IS NULL AND {seen} \
+             ORDER BY p.id LIMIT {LIMIT}) \
+           UNION ALL SELECT p.id, p.author_id, down.depth + 1 FROM down CROSS JOIN posts p INDEXED BY posts_replies \
+             ON p.reply_to = down.id AND p.reply_to IS NOT NULL \
+           WHERE down.depth < {MAX_DEPTH} AND p.deleted_at IS NULL AND {seen} \
+           LIMIT {MAX_CONVERSATION}) \
+         SELECT id, author_id, NULL, id FROM down",
+        seen = visible_author("p.author_id")
+    );
+    let rows = fill(db, &page, &[V::I(me.id), V::I(post_id), V::I(cursor.unwrap_or(0))]).await?;
+    let mut direct: Vec<i64> = rows.iter().filter(|r| r.p_reply_to == Some(post_id)).map(|r| r.item_id).collect();
+    let more = direct.len() > PAGE_SIZE;
+    direct.truncate(PAGE_SIZE);
+    let next = more.then(|| direct.last().copied()).flatten();
+    // A reply always has a higher id than what it answers, so one pass is enough.
+    let mut kept: std::collections::HashSet<i64> = direct.into_iter().collect();
+    let items = rows
+        .into_iter()
+        .filter(|r| {
+            let keep = kept.contains(&r.item_id) || r.p_reply_to.is_some_and(|to| to != post_id && kept.contains(&to));
+            keep && {
+                kept.insert(r.item_id);
+                true
+            }
+        })
+        .map(|r| r.item(&me.storage))
+        .collect();
+    Ok(Page { items, next })
 }
 
 /// A post together with the posts it answers.

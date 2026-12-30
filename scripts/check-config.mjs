@@ -38,6 +38,4 @@ if (tag !== null && tag !== `v${version}`) wrong.push(`The tag is "${tag}", but 
 for (const item of unset) console.log(`${tag !== null ? "Missing" : "Not set yet"}: ${item}`);
 for (const item of wrong) console.log(`Wrong: ${item}`);
 if (wrong.length || (tag !== null && unset.length)) process.exit(1);
-// One release can go out without Linux. The next one has it again by itself.
-if (tag !== null && json("rivet.config.json").without_linux === tag) console.log("This release is without Linux.");
 console.log(tag !== null ? `Ready to release ${tag}.` : "Configuration is consistent.");

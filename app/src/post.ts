@@ -13,6 +13,7 @@ import type { EmbeddedPost, FeedItem, Media, Post, Toggled, User } from "./types
 const copies = new Set<{ post: Post; el: HTMLElement; draw: () => void }>();
 export function patch(id: number, change: Partial<Post>): void {
   tidy();
+  since.set(id, { ...since.get(id), ...change });
   for (const copy of copies) {
     if (copy.post.id !== id) continue;
     // Drawing again would cut a running animation short.
@@ -20,6 +21,18 @@ export function patch(id: number, change: Partial<Post>): void {
     if (!same) { Object.assign(copy.post, change); copy.draw(); }
   }
 }
+
+/** What changed since pages were saved, for showing those again. */
+const since = new Map<number, Partial<Post>>();
+export function touched({ post }: FeedItem): void {
+  if (post) Object.assign(post, since.get(post.id));
+}
+
+document.addEventListener("rivet:posted", (e) => {
+  const above = (e as CustomEvent<FeedItem>).detail.post?.reply_to;
+  const known = [...copies].find((copy) => copy.post.id === above);
+  if (known) patch(above!, { replies: known.post.replies + 1 });
+});
 
 function tidy(): void {
   for (const copy of copies) if (!copy.el.isConnected && !isKept(copy.el)) copies.delete(copy);
@@ -38,10 +51,10 @@ export function removed(id: number): void {
 
 export const unavailable = () => h("div", { class: "unavailable" }, "This post is unavailable.");
 
-export function byline(author: User, created: number): HTMLElement {
+export function byline(author: User, created: number, you = false): HTMLElement {
   return h("div", { class: "byline" },
     h("a", { href: `#/u/${author.handle}`, class: "name" }, author.display_name),
-    h("span", { class: "handle" }, `@${author.handle}`), h("span", { class: "handle", "aria-hidden": "true" }, "·"), time(created));
+    you ? h("span", { class: "tag" }, "You") : null, h("span", { class: "handle" }, `@${author.handle}`), h("span", { class: "handle", "aria-hidden": "true" }, "·"), time(created));
 }
 
 /** A clip in a feed plays where it is; inside a quote it's a still picture. */
@@ -124,18 +137,19 @@ function action(name: Icon, label: string, count: number, run: (button: HTMLElem
 }
 
 /** A post as it appears in feeds and threads. `focus` is the large version. */
-export function postCard(item: FeedItem, options: { focus?: boolean; threaded?: boolean } = {}): HTMLElement {
+export function postCard(item: FeedItem, options: { focus?: boolean; threaded?: boolean; /** Inside a conversation. */ nested?: boolean; /** Whom it answers, when the lines don't show it. */ answers?: string } = {}): HTMLElement {
   const by = item.reposted_by
     ? h("div", { class: "reposted" }, icon("repost"), h("a", { href: `#/u/${item.reposted_by.handle}` }, `Reposted by @${item.reposted_by.handle}`))
     : null;
   if (!item.post) return h("article", { class: "post" }, by, unavailable());
   const post = item.post;
   const actions = h("div", { class: "actions" });
-  const el = h("article", { class: `post${options.focus ? " focus" : ""}${options.threaded ? " threaded" : ""}`, "data-post": post.id, "data-author": post.author.handle },
+  const el = h("article", { class: `post${options.focus ? " focus" : ""}${options.threaded ? " threaded" : ""}${options.nested ? " nested" : ""}`, "data-post": post.id, "data-author": post.author.handle },
     by,
     h("a", { class: "face", href: `#/u/${post.author.handle}`, tabindex: -1, "aria-hidden": "true" }, avatar(post.author)),
     options.focus ? byline(post.author, post.created_at) : null,
-    h("div", { class: "content" }, options.focus ? null : byline(post.author, post.created_at),
+    h("div", { class: "content" }, options.focus ? null : byline(post.author, post.created_at, options.nested && post.author.handle === state.me?.handle),
+      options.answers ? h("p", { class: "answers" }, "Replying to ", h("a", { href: `#/u/${options.answers}` }, `@${options.answers}`)) : null,
       post.body ? h("p", { class: "body" }, rich(post.body)) : null,
       post.media ? clipCard(post.id, post.media) : null,
       post.photos?.length ? gallery(post.photos, post.author) : null,

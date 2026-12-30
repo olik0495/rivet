@@ -74,6 +74,8 @@ impl From<worker::Error> for ApiError {
             )
         } else if has("rivet:uploads_limited") {
             Self::new(429, "uploads_limited", "You've uploaded a lot today. Please try again tomorrow.")
+        } else if has("rivet:stories_limited") {
+            Self::new(429, "stories_limited", "You've posted a lot of stories today. Please try again tomorrow.")
         } else if has("rivet:upload_used") {
             Self::new(409, "upload_missing", "That file was already used. Please add it again.")
         } else if has("nonces.") {

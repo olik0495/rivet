@@ -17,6 +17,9 @@ import { explore, home, search } from "./views/feeds";
 import { rail } from "./rail";
 import { moderation } from "./views/moderation";
 import { blocked, people, profile } from "./views/profile";
+import { activity, forgetNews, news, refreshNews } from "./views/activity";
+import { forgetStories, refreshStories } from "./stories";
+import { listenToFingers } from "./gestures";
 import { settings, updateBanner } from "./views/settings";
 import { thread } from "./views/thread";
 import { welcome } from "./views/welcome";
@@ -45,6 +48,7 @@ function route(parts: string[], query: URLSearchParams): View {
     case "clip": return clips(Number(second) || undefined);
     case "p": return thread(Number(second) || 0);
     case "u": return third === "followers" || third === "following" ? people(second, third) : profile(second, third);
+    case "activity": return activity();
     case "chats": return chats();
     case "chat": return chat(second.toLowerCase());
     case "settings": return settings(leave);
@@ -57,11 +61,15 @@ function route(parts: string[], query: URLSearchParams): View {
 function enter(me: Me): void {
   state.me = me;
   const nav: [string, string, Icon | "profile"][] = [["Home", "/home", "home"], ["Explore", "/explore/recent", "explore"], ["Clips", "/clips", "clips"],
-    ["Chats", "/chats", "chats"], ["Profile", `/u/${me.handle}`, "profile"], ["Settings", "/settings", "settings"]];
+    ["Chats", "/chats", "chats"], ["Activity", "/activity", "bell"], ["Profile", `/u/${me.handle}`, "profile"], ["Settings", "/settings", "settings"]];
   const links = nav.map(([label, to, name]) => h("a", { href: `#${to}`, title: label, "aria-label": label }, name === "profile" ? avatar(me) : icon(name), h("span", null, label)));
-  links[4]!.dataset.me = "";
+  links[5]!.dataset.me = "";
   const badge = h("b", { class: "badge", hidden: true });
   links[3]!.append(badge);
+  const ring = h("b", { class: "badge", hidden: true });
+  links[4]!.append(ring);
+  countNews = () => { ring.hidden = !news; ring.textContent = news > 99 ? "99+" : String(news); links[4]!.setAttribute("aria-label", news ? `Activity, ${news} new` : "Activity"); };
+  countNews();
   count = () => {
     const n = unread();
     if (String(n) !== badge.textContent) badge.replaceWith(badge); // starts its animation again
@@ -91,7 +99,9 @@ function enter(me: Me): void {
     });
     document.body.dataset.view = root;
   });
+  listenToFingers(scroller);
   goLive();
+  void refreshNews();
   offerUpdate();
   startNotifications();
   const notice = sessionStorage.getItem("notice");
@@ -107,6 +117,11 @@ document.addEventListener("rivet:account", () => void resume().then((now) => {
   askRename();
 }, () => {}));
 
+let countNews = () => {};
+document.addEventListener("rivet:news", () => countNews());
+document.addEventListener("rivet:activity", () => void refreshNews());
+// The connection was gone, so something may have been missed.
+document.addEventListener("rivet:hello", () => { void refreshNews(); void refreshStories(); });
 let count = () => {};
 document.addEventListener("rivet:inbox", () => count());
 let renamed = () => {};
@@ -122,6 +137,8 @@ function offerUpdate(): void {
 function leave(notice?: string): void {
   state.me = null;
   endLive();
+  forgetNews();
+  forgetStories();
   delete document.body.dataset.view;
   history.replaceState({ key: 0 }, "", "#/home");
   app.replaceChildren(welcome(enter, notice));

@@ -50,7 +50,7 @@ export async function pack(canvas: HTMLCanvasElement): Promise<Picture> {
   pen.drawImage(canvas, 0, 0);
   const make = (type: string, quality: number) => new Promise<Blob | null>((done) => flat.toBlob(done, type, quality));
   for (const quality of [.84, .75, .6, .4]) {
-    // A system that can't make WebP, such as Linux, gives a PNG instead.
+    // A system that can't make WebP gives a PNG instead.
     let blob = await make("image/webp", quality);
     if (blob?.type !== "image/webp") blob = await make("image/jpeg", quality);
     if (blob && blob.size <= MAX_PHOTO) return { blob, width: flat.width, height: flat.height };
@@ -78,14 +78,14 @@ async function askForMain(width: number, height: number): Promise<void> {
 }
 
 /** Converts a video, unless it's fine already. Gives null when this device can't. */
-async function convert(file: File, hear: (part: number) => void, stop: AbortSignal): Promise<Blob | null> {
+async function convert(file: File, hear: (part: number) => void, stop: AbortSignal, longest: number): Promise<Blob | null> {
   const { ALL_FORMATS, BlobSource, BufferTarget, Conversion, Input, Mp4OutputFormat, Output, Quality, canEncodeAudio } = await import("mediabunny");
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
   try {
     const track = await input.getPrimaryVideoTrack().catch(() => { throw problem("That file isn't a video Rivet can read."); });
     if (!track) throw problem("There's no picture in that video.");
     const seconds = await input.computeDuration();
-    if (seconds > MAX_SECONDS + 1) throw problem("Videos can be up to 3 minutes long. Trim it first, then add it again.");
+    if (seconds > longest + 1) throw problem(`This can be up to ${longest / 60} ${longest > 60 ? "minutes" : "minute"} long. Trim the video first, then add it again.`);
     if (typeof VideoEncoder === "undefined") return null;
     const [width, height] = [await track.getDisplayWidth(), await track.getDisplayHeight()];
     const shrink = Math.min(1, 720 / Math.min(width, height), 1600 / Math.max(width, height));
@@ -139,9 +139,9 @@ async function firstFrame(blob: Blob): Promise<Picture> {
   }
 }
 
-export async function prepareVideo(file: File, hear: (part: number) => void, stop: AbortSignal): Promise<Video> {
+export async function prepareVideo(file: File, hear: (part: number) => void, stop: AbortSignal, longest = MAX_SECONDS): Promise<Video> {
   let blob: Blob | null = null;
-  try { blob = await convert(file, hear, stop); }
+  try { blob = await convert(file, hear, stop, longest); }
   catch (e) {
     if (stop.aborted || (e && typeof e === "object" && "code" in e)) throw e;
     console.warn("This video couldn't be converted", e);

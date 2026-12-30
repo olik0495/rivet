@@ -1,4 +1,5 @@
 //! Rivet API. Every route is listed in [`route`].
+mod activity;
 mod auth;
 mod chat;
 mod db;
@@ -10,6 +11,7 @@ mod posts;
 mod safety;
 mod stickers;
 mod storage;
+mod stories;
 mod uploads;
 mod users;
 
@@ -56,7 +58,10 @@ fn may_free_files(req: &Request) -> bool {
     let path: Vec<&str> = path.trim_matches('/').split('/').collect();
     match req.method() {
         Method::Delete => {
-            matches!(path[..], ["v1", "posts", _] | ["v1", "me"] | ["v1", "me", "banner"] | ["v1", "admin", ..])
+            matches!(
+                path[..],
+                ["v1", "posts" | "stories", _] | ["v1", "me"] | ["v1", "me", "banner"] | ["v1", "admin", ..]
+            )
         }
         Method::Put => path == ["v1", "me", "banner"],
         Method::Post => path.starts_with(&["v1", "admin"]),
@@ -74,6 +79,7 @@ async fn cleanup(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
         Ok(d1) => {
             let db = Db::new(d1);
             // `Storage` stops in time; the rest is done an hour later.
+            let expired = stories::clean_up(&db).await.is_ok();
             let swept = uploads::sweep(&env, &db, 20).await.is_ok();
             if event.cron() == HOURLY {
                 return;
@@ -83,7 +89,8 @@ async fn cleanup(event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
                 auth::forget_expired(&db).await.is_ok(),
                 users::seal_old_vaults(&env, &db).await.is_ok(),
                 stickers::clean_up(&db).await.is_ok(),
-                swept,
+                activity::clean_up(&db).await.is_ok(),
+                swept && expired,
             ];
             results.iter().all(|ok| *ok)
         }
@@ -235,12 +242,31 @@ async fn signed_in(incoming: &Incoming, method: &str, path: &[&str], env: &Env, 
         ("PUT" | "DELETE", ["v1", "users", handle, "block"]) => json(users::block(env, db, me, handle, on).await?),
 
         ("POST", ["v1", "uploads"]) => json(uploads::permit(env, db, me, incoming.json()?).await?),
-        ("POST", ["v1", "posts"]) => json(posts::create(db, me, incoming.json()?).await?),
+        ("POST", ["v1", "posts"]) => json(posts::create(env, db, me, incoming.json()?).await?),
         ("GET", ["v1", "posts", post]) => json(feeds::thread(db, me, id(post)?).await?),
         ("DELETE", ["v1", "posts", post]) => done(posts::delete(db, me, id(post)?).await?),
+        ("GET", ["v1", "posts", post, "conversation"]) => {
+            json(feeds::conversation(db, me, id(post)?, incoming.cursor()?).await?)
+        }
         ("GET", ["v1", "posts", post, "replies"]) => json(feeds::replies(db, me, id(post)?, incoming.cursor()?).await?),
-        ("PUT" | "DELETE", ["v1", "posts", post, "like"]) => json(posts::like(db, me, id(post)?, on).await?),
-        ("PUT" | "DELETE", ["v1", "posts", post, "repost"]) => json(posts::repost(db, me, id(post)?, on).await?),
+        ("PUT" | "DELETE", ["v1", "posts", post, "like"]) => json(posts::like(env, db, me, id(post)?, on).await?),
+        ("PUT" | "DELETE", ["v1", "posts", post, "repost"]) => json(posts::repost(env, db, me, id(post)?, on).await?),
+
+        ("GET", ["v1", "activity"]) => json(activity::list(db, me, incoming.cursor()?).await?),
+        ("GET", ["v1", "activity", "unseen"]) => json(activity::unseen(db, me).await?),
+        ("PUT", ["v1", "activity"]) => {
+            let Seen { last } = incoming.json()?;
+            done(activity::see(env, db, me, last).await?)
+        }
+
+        ("GET", ["v1", "stories"]) => json(stories::list(db, me).await?),
+        ("GET", ["v1", "users", handle, "stories"]) => json(stories::of(db, me, handle).await?),
+        ("POST", ["v1", "stories"]) => done(stories::create(db, me, incoming.json()?).await?),
+        ("PUT", ["v1", "stories", "seen"]) => done(stories::seen(db, me, &incoming.json()?).await?),
+        ("DELETE", ["v1", "stories", story]) => done(stories::delete(db, me, id(story)?).await?),
+        ("GET", ["v1", "stories", story, "viewers"]) => {
+            json(stories::viewers(db, me, id(story)?, incoming.cursor()?).await?)
+        }
 
         ("POST", ["v1", "reports"]) => done(safety::report(db, me, incoming.json()?).await?),
         ("GET", ["v1", "admin", "reports"]) => json(safety::open_reports(db, me, incoming.cursor()?).await?),
@@ -249,6 +275,7 @@ async fn signed_in(incoming: &Incoming, method: &str, path: &[&str], env: &Env, 
             done(safety::resolve(db, me, id(report)?, action).await?)
         }
         ("DELETE", ["v1", "admin", "posts", post]) => done(safety::remove_post(db, me, id(post)?).await?),
+        ("DELETE", ["v1", "admin", "stories", story]) => done(safety::remove_story(db, me, id(story)?).await?),
         ("PUT" | "DELETE", ["v1", "admin", "users", handle, "suspended"]) => {
             done(safety::set_suspended(db, me, handle, on).await?)
         }

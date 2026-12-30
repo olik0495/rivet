@@ -2,12 +2,12 @@ import { acceptUsername, asError, checkClip, exportKey, fileDrop, setPassword, s
 import { busy, h, icon, svg, toast, type Child } from "./dom";
 import { choose, hand, preparePhoto, prepareVideo, type Picture, type Video } from "./files";
 import { avatar } from "./format";
-import { pagedList } from "./list";
-import { embed, patch, postCard } from "./post";
+import { conversation } from "./conversation";
+import { embed } from "./post";
 import { calm, state } from "./state";
 import type { EmbeddedPost, FeedItem, NewPost, Post } from "./types";
 
-export function dialog(title: string, body: Child, options: { kind?: "wide" | "comments" | "viewer"; onclose?: () => void } = {}): HTMLDialogElement {
+export function dialog(title: string, body: Child, options: { kind?: "wide" | "comments" | "viewer" | "story"; onclose?: () => void } = {}): HTMLDialogElement {
   const close = h("button", { class: "round", "aria-label": "Close", type: "button" }, icon("close"));
   const el = h("dialog", { "aria-label": title, class: options.kind ?? null },
     h("header", null, close, h("h2", null, title), h("span")), h("div", { class: "dialog-body" }, body));
@@ -18,9 +18,33 @@ export function dialog(title: string, body: Child, options: { kind?: "wide" | "c
   el.addEventListener("click", (e) => { if (pressed && e.target === el) el.dispatchEvent(new Event("cancel", { cancelable: true })) && el.close(); });
   // It fades out after closing. `inert` keeps clicks from landing on it meanwhile.
   el.addEventListener("close", () => { el.inert = true; setTimeout(() => el.remove(), calm.matches ? 0 : 200); options.onclose?.(); });
+  dragAway(el);
   document.body.append(el);
   el.showModal();
   return el;
+}
+
+/** On a phone, a sheet can be pulled down by its top. */
+function dragAway(el: HTMLDialogElement): void {
+  const top = el.firstElementChild as HTMLElement;
+  let from: number | null = null;
+  let far = 0;
+  top.addEventListener("pointerdown", (e) => {
+    if (e.pointerType === "mouse" || innerWidth >= 700 || (e.target as Element).closest("button")) return;
+    from = e.clientY; far = 0;
+    top.setPointerCapture(e.pointerId);
+    el.classList.add("pulled");
+  });
+  top.addEventListener("pointermove", (e) => { if (from !== null) { far = Math.max(0, e.clientY - from); el.style.transform = `translateY(${far}px)`; } });
+  const drop = (e: PointerEvent) => {
+    if (from === null) return;
+    from = null;
+    el.classList.remove("pulled");
+    if (e.type === "pointerup" && far > 90 && el.dispatchEvent(new Event("cancel", { cancelable: true }))) el.close();
+    el.style.transform = "";
+  };
+  top.addEventListener("pointerup", drop);
+  top.addEventListener("pointercancel", drop);
 }
 
 export function confirm(title: string, text: string, action: string, run: () => Promise<unknown>): void {
@@ -120,9 +144,9 @@ export function compose(options: { reply?: EmbeddedPost; quote?: EmbeddedPost; c
   // Where a video shows up.
   const place = (value: string, title: string, text: string, checked = false) =>
     h("label", null, h("input", { type: "radio", name: "place", value, checked }), h("b", null, title), h("small", null, text));
-  const only = place("feed", "Just a post", "Shown in feeds and on your profile.");
+  const inClips = place("clips", "Clips", "In Clips and on your profile's Clips tab, not in Home.", !!options.clip);
   const places = h("div", { class: "places", role: "radiogroup", "aria-label": "Where to show the video", hidden: true },
-    place("clips", "Clips and feed", "Also in the full-screen Clips.", true), only);
+    place("feed", "Post", "In Home and on your profile, not in Clips.", !options.clip), inClips);
   const send = h("button", { class: "button", type: "submit" }, reply ? "Reply" : "Post");
   const added = h("div", { class: "added", hidden: true });
   const bar = h("progress", { max: 1, value: 0 });
@@ -204,7 +228,7 @@ export function compose(options: { reply?: EmbeddedPost; quote?: EmbeddedPost; c
           if (poster.value.trim()) post.poster_url = poster.value;
           if (credit.value.trim()) post.credit = credit.value;
         }
-        if ((post.media_url || video) && only.querySelector("input")!.checked) post.feed_only = true;
+        if ((post.media_url || video) && !inClips.querySelector("input")!.checked) post.feed_only = true;
         let item: FeedItem;
         if (photos.length || video) {
           sending = [];
@@ -219,7 +243,7 @@ export function compose(options: { reply?: EmbeddedPost; quote?: EmbeddedPost; c
         sent = true;
         el.close();
         document.dispatchEvent(new CustomEvent("rivet:posted", { detail: item }));
-        toast(reply ? "Reply posted." : "Posted.");
+        toast(reply ? "Reply posted." : item.post?.media?.in_clips ? "Posted in Clips." : "Posted.");
       } catch (e) {
         error.textContent = asError(e).message;
       } finally {
@@ -260,8 +284,7 @@ export function compose(options: { reply?: EmbeddedPost; quote?: EmbeddedPost; c
 
 /** The replies to a clip, next to it or over it, while it keeps playing. */
 export function comments(post: Post): void {
-  const list = pagedList<FeedItem>({ request: (cursor) => ({ kind: "replies", id: post.id, cursor }), draw: (item) => postCard(item),
-    empty: () => h("p", { class: "hint pad" }, "No comments yet. Start the conversation.") });
+  const list = conversation(post.id, () => h("p", { class: "hint pad" }, "No comments yet. Start the conversation."));
   const text = h("textarea", { rows: 1, placeholder: "Add a comment", "aria-label": `Reply to @${post.author.handle}` });
   const error = h("p", { class: "error", role: "alert" });
   const send = h("button", { class: "button", type: "submit", "aria-label": "Send", disabled: true }, icon("send"));
@@ -273,11 +296,7 @@ export function comments(post: Post): void {
     try {
       const item = await write<FeedItem>({ kind: "post", post: { body: text.value, reply_to: post.id } });
       text.value = "";
-      list.querySelector(".foot .hint")?.remove();
-      const card = postCard(item);
-      list.querySelector(".items")!.append(card);
-      card.scrollIntoView({ block: "nearest" });
-      patch(post.id, { replies: post.replies + 1 });
+      document.dispatchEvent(new CustomEvent("rivet:posted", { detail: item }));
     } catch (err) { error.textContent = asError(err).message; send.disabled = false; return; }
     update();
   } }, avatar(state.me!), text, send, error);

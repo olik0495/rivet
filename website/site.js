@@ -1,10 +1,10 @@
 // Points the download buttons at the newest files. Without this script, or if
 // GitHub doesn't answer, they simply open the releases page.
 const REPO = "{{REPO}}";
-const kinds = { windows: /-setup\.exe$/i, appimage: /\.AppImage$/, deb: /\.deb$/, rpm: /\.rpm$/, apk: /\.apk$/ };
+const kinds = { windows: /-setup\.exe$/i, apk: /\.apk$/ };
 
 const agent = navigator.userAgent;
-const mine = /Android/i.test(agent) ? "apk" : /Windows/i.test(agent) ? "windows" : /Linux/i.test(agent) ? "appimage" : null;
+const mine = /Android/i.test(agent) ? "apk" : /Windows/i.test(agent) ? "windows" : null;
 if (mine) document.querySelector(`.button[data-asset=${mine}]`)?.classList.add("mine");
 
 try {

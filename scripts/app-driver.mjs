@@ -59,6 +59,7 @@ export class App {
       target = pages.find((p) => p.type === "page" && !p.url.startsWith("about:"));
     }
     if (!target) throw new Error(`${this.name}: no window appeared\n${this.errors.join("\n")}`);
+    if (process.env.RIVET_TEST_DEBUG) console.log(`  --  ${this.name}: port ${port}, process ${this.child?.pid}, window ${target.id}, ${target.url}`);
     this.socket = new WebSocket(target.webSocketDebuggerUrl);
     this.waiting = new Map();
     this.next = 0;

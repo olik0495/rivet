@@ -38,12 +38,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": [
-      "nsis",
-      "deb",
-      "rpm",
-      "appimage"
-    ],
+    "targets": ["nsis"],
     "publisher": "olik0495",
     "homepage": "https://olik0495.github.io/rivet/",
     "category": "SocialNetworking",
@@ -63,27 +58,6 @@
         "customLanguageFiles": { "English": "windows/English.nsh" },
         "installerIcon": "icons/icon.ico",
         "uninstallerIcon": "icons/icon.ico"
-      }
-    },
-    "linux": {
-      "deb": {
-        "recommends": [
-          "gstreamer1.0-plugins-good",
-          "gstreamer1.0-plugins-bad",
-          "gstreamer1.0-libav",
-          "gnome-keyring"
-        ]
-      },
-      "rpm": {
-        "recommends": [
-          "gstreamer1-plugins-good",
-          "gstreamer1-plugins-bad-free",
-          "gstreamer1-plugin-libav",
-          "gnome-keyring"
-        ]
-      },
-      "appimage": {
-        "bundleMediaFramework": true
       }
     }
   },

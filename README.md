@@ -1,6 +1,6 @@
 # Rivet
 
-A small microblog with photos, videos in a vertical feed, and private chat, for Windows, Linux and Android. You log in with a username and password. Behind the scenes each account is an Ed25519 key, which the server only stores locked with that password. The app is Tauri 2 (Rust and TypeScript), the server is a Rust Cloudflare Worker with a D1 database, photos and videos go to a private Backblaze B2 bucket, and everything runs on free plans that need no credit card.
+A small microblog with photos, videos in a vertical feed, stories, and private chat, for Windows and Android. You log in with a username and password. Behind the scenes each account is an Ed25519 key, which the server only stores locked with that password. The app is Tauri 2 (Rust and TypeScript), the server is a Rust Cloudflare Worker with a D1 database, photos and videos go to a private Backblaze B2 bucket, and everything runs on free plans that need no credit card.
 
 ## Run it locally
 
@@ -33,7 +33,6 @@ A debug app on an emulator reaches `npm run dev:api` at `http://10.0.2.2:8787`. 
 | `npm run test:api` | The API, on a real local Worker and D1 |
 | `npm run test:app` | Two real desktop apps using each other (Windows) |
 | `npm run test:android` | The real Android app on an emulator |
-| `node scripts/test-linux.mjs` | Keyring, H.264 and VP9 playback on Linux; the setup is in `ci.yml` |
 | `RIVET_TEST_API=https://… cargo test -p rivet-e2e --test live -- --ignored` | A deployed server, with two temporary accounts |
 | `npm run check:config` | That names, versions and addresses agree |
 
@@ -113,16 +112,7 @@ To sign on your own computer, create `app/src-tauri/gen/android/keystore.propert
 2. Wait for CI to pass on `main`. If you merge on GitHub, turn on **Keep my email addresses private** in your GitHub email settings first, or the merge publishes your address.
 3. `git tag v0.2.0 && git push origin v0.2.0`
 
-The workflow makes a draft, builds and signs everything, and publishes only when every file and a valid `latest.json` are attached. The website picks up the new files by itself. To bring one version out without Linux, put its tag in `without_linux` in `rivet.config.json`: Linux keeps the version before, and gets the next one. For the website, set **Settings → Pages → Source** to **GitHub Actions** once.
-
-## Linux video
-
-WebKitGTK plays clips through GStreamer. The AppImage bundles what it needs. With the `.deb` or `.rpm`, MP4 (H.264) clips may need:
-
-- Debian and Ubuntu: `gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav`
-- Fedora: `gstreamer1-plugins-good gstreamer1-plugins-bad-free gstreamer1-plugin-libav`
-
-Rivet also needs a system keyring, such as GNOME Keyring or KWallet. It won't store keys in a plain file.
+The workflow makes a draft, builds and signs everything, and publishes only when every file and a valid `latest.json` are attached. The website picks up the new files by itself. For the website, set **Settings → Pages → Source** to **GitHub Actions** once.
 
 ## Known limits
 
@@ -131,7 +121,7 @@ Rivet also needs a system keyring, such as GNOME Keyring or KWallet. It won't st
 - Password login is limited to 100 attempts a day per address and 200 per username (table `limits`). Someone can use up a username's attempts on purpose; that only delays new logins until midnight UTC, not devices that are logged in.
 - **Free plan limits:** 100,000 requests, 5 million database rows read and 100,000 rows written per day. When one runs out, the app shows saved posts and a message until midnight UTC.
 - Most requests take 1 to 7 ms of processing time. The first ones after a quiet period took 11 to 35 ms, above the 10 ms the free plan promises. Cloudflare allowed them when measured in December 2026.
-- **Photos** are saved as WebP (JPEG on Linux), at most 2048 pixels long. **Videos** can be 3 minutes and 60 MB; the app turns them into MP4 (H.264) at up to 720p and 30 frames a second first. A device that can't do that uploads MP4 and WebM files as they are.
+- **Photos** are saved as WebP, at most 2048 pixels long. **Videos** can be 3 minutes and 60 MB; the app turns them into MP4 (H.264) at up to 720p and 30 frames a second first. A device that can't do that uploads MP4 and WebM files as they are.
 - Whoever has the address of a photo or video can open it for up to 7 days, also without an account. Backblaze sees viewers' IP addresses.
 - **Downloads are limited:** a new Backblaze account without a card allows 1 GB and 2,500 file requests a day (see **Caps & Alerts** there). After that, expect photos and videos to stop loading until the next day. Devices keep what they loaded, so looking at a photo twice counts once.
 - Clips can also be links to MP4 or WebM files on other sites. Those sites see viewers' IP addresses, and a clip stops working if its file goes away.
@@ -148,7 +138,9 @@ Rivet also needs a system keyring, such as GNOME Keyring or KWallet. It won't st
 - A streak counts days on which you both wrote. Its days change at midnight UTC, for everyone at the same moment, so in the Netherlands that's 1 or 2 at night.
 - Hiding whom you follow hides the list and your name in other people's lists of followers. The numbers stay visible.
 - Chat and the green dots use one Durable Object (`backend/src/hub.rs`). The free plan allows it 100,000 requests a day. When it's unavailable, messages are still saved and show up on the next visit to Chats.
-- No iOS, macOS or push notifications.
+- **Stories** disappear after 24 hours; their files are deleted within about an hour after that. A video in a story can be a minute long, and everyone can add 20 a day. Whoever saw one stays on its list only until it disappears.
+- The activity page goes back 60 days. A reply appears for whoever it answers, not for everyone in the conversation.
+- No iOS, macOS, Linux or push notifications. The last version for Linux is 0.1.3.
 
 ## Licence
 

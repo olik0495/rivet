@@ -1,4 +1,5 @@
 use crate::{
+    activity,
     auth::{self, Incoming, Signed, Viewer, now},
     db::{Db, V, rows},
     error::{ApiError, Res},
@@ -487,6 +488,7 @@ pub async fn follow(env: &Env, db: &Db, me: &Viewer, handle: &str, on: bool) -> 
     let results = me.commit(db, vec![change, count]).await?;
     if on {
         Live(env).look(me.id, id, &profile.handle).await;
+        activity::tell(env, id).await;
     }
     Ok(Toggled { active: on, count: rows::<Count>(&results[1])?.first().map_or(0, |c| c.count) })
 }
@@ -609,6 +611,7 @@ pub async fn delete(env: &Env, db: &Db, me: &Viewer, confirm: DeleteAccount) -> 
             db.stmt("DELETE FROM follows WHERE followee_id = ?1", &id())?,
             db.stmt("DELETE FROM blocks WHERE blocker_id = ?1", &id())?,
             db.stmt("DELETE FROM posts WHERE author_id = ?1 AND repost_of IS NOT NULL", &id())?,
+            db.stmt("DELETE FROM stories WHERE author_id = ?1", &id())?,
             posts::remove(db, "author_id = ?2 AND reply_to IS NULL", &removed())?,
             posts::remove(db, "author_id = ?2 AND reply_to IS NOT NULL", &removed())?,
             db.stmt(
@@ -635,6 +638,7 @@ pub async fn delete(env: &Env, db: &Db, me: &Viewer, confirm: DeleteAccount) -> 
                  bio = '', picture = NULL, banner = NULL, rename_to = NULL, public_key = 'deleted:' || id, password_check = NULL, vault = NULL WHERE id = ?1",
                 &id(),
             )?,
+            db.stmt("DELETE FROM activity WHERE user_id = ?1", &id())?,
             db.stmt("UPDATE retired_handles SET user_id = NULL WHERE user_id = ?1", &id())?,
             db.stmt("DELETE FROM nonces WHERE user_id = ?1", &id())?,
         ],

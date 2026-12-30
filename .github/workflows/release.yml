@@ -21,19 +21,10 @@ jobs:
     outputs:
       id: ${{ steps.draft.outputs.id }}
       android: ${{ steps.secrets.outputs.android }}
-      desktop: ${{ steps.desktop.outputs.builds }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Version, repo and API address
         run: node scripts/check-config.mjs --release "$TAG"
-      - name: Which computers?
-        id: desktop
-        run: |
-          node -e '
-            const builds = [{ name: "Windows", os: "windows-latest" }];
-            if (require("./rivet.config.json").without_linux !== process.env.TAG) builds.push({ name: "Linux", os: "ubuntu-22.04" });
-            console.log(`builds=${JSON.stringify(builds)}`);
-          ' >> "$GITHUB_OUTPUT"
       - name: The live API answers
         run: curl --fail --silent --show-error --retry 3 "$(node -p 'require("./rivet.config.json").api_url')/health"
       - name: Which secrets are set?
@@ -52,24 +43,13 @@ jobs:
           echo "id=$(gh release view "$TAG" --json databaseId --jq .databaseId)" >> "$GITHUB_OUTPUT"
 
   desktop:
-    name: ${{ matrix.name }}
+    name: Windows
     needs: prepare
-    strategy:
-      # One at a time, because both add their part to the same latest.json.
-      max-parallel: 1
-      matrix:
-        include: ${{ fromJSON(needs.prepare.outputs.desktop) }}
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with: { node-version: 24, cache: npm }
-      - name: System packages
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev patchelf xdg-utils \
-            gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav
       - run: rustup toolchain install stable --profile minimal
       - run: rustup default stable
       - run: npm ci

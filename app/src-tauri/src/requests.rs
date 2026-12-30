@@ -1,7 +1,7 @@
 //! Everything the interface may ask the server for. The web side names an
 //! operation; only this file decides which address that becomes.
 use rivet_types::api::{
-    AdminAction, EditProfile, NewBanner, NewPost, NewReport, ResolveReport, Seen, SuggestUsername, Switch,
+    AdminAction, EditProfile, NewBanner, NewPost, NewReport, ResolveReport, Seen, SeenStories, SuggestUsername, Switch,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -22,7 +22,12 @@ pub enum Read {
     Popular { cursor: Option<i64> },
     Clips { cursor: Option<i64> },
     Thread { id: i64 },
-    Replies { id: i64, cursor: Option<i64> },
+    Conversation { id: i64, cursor: Option<i64> },
+    Activity { cursor: Option<i64> },
+    Unseen,
+    Stories,
+    StoriesOf { handle: String },
+    Viewers { id: i64, cursor: Option<i64> },
     Profile { handle: String },
     ProfilePosts { handle: String, tab: Tab, cursor: Option<i64> },
     Followers { handle: String, cursor: Option<i64> },
@@ -113,6 +118,18 @@ pub enum Write {
     },
     /// Keeps the current username.
     DeclineUsername,
+    SeeActivity {
+        last: i64,
+    },
+    SeenStories {
+        ids: Vec<i64>,
+    },
+    DeleteStory {
+        id: i64,
+    },
+    RemoveStory {
+        id: i64,
+    },
 }
 
 fn encode(text: &str) -> String {
@@ -139,7 +156,12 @@ impl Read {
             Read::Popular { cursor } => page("/v1/feed/popular".into(), *cursor),
             Read::Clips { cursor } => page("/v1/feed/clips".into(), *cursor),
             Read::Thread { id } => format!("/v1/posts/{id}"),
-            Read::Replies { id, cursor } => page(format!("/v1/posts/{id}/replies"), *cursor),
+            Read::Conversation { id, cursor } => page(format!("/v1/posts/{id}/conversation"), *cursor),
+            Read::Activity { cursor } => page("/v1/activity".into(), *cursor),
+            Read::Unseen => "/v1/activity/unseen".into(),
+            Read::Stories => "/v1/stories".into(),
+            Read::StoriesOf { handle } => format!("/v1/users/{}/stories", seg(handle)),
+            Read::Viewers { id, cursor } => page(format!("/v1/stories/{id}/viewers"), *cursor),
             Read::Profile { handle } => format!("/v1/users/{}", seg(handle)),
             Read::ProfilePosts { handle, tab, cursor } => {
                 let tab = match tab {
@@ -164,7 +186,7 @@ impl Read {
 
     /// Only first pages are saved, and never moderation data.
     pub fn is_cacheable(&self) -> bool {
-        !self.path().contains("cursor=") && !matches!(self, Read::Reports { .. })
+        !self.path().contains("cursor=") && !matches!(self, Read::Reports { .. } | Read::Unseen | Read::Viewers { .. })
     }
 }
 
@@ -209,6 +231,14 @@ impl Write {
                 Some(serde_json::to_value(SuggestUsername { username: username.clone() })?),
             ),
             Write::WithdrawUsername { handle } => ("DELETE", format!("/v1/admin/users/{}/username", seg(handle)), None),
+            Write::SeeActivity { last } => {
+                ("PUT", "/v1/activity".into(), Some(serde_json::to_value(Seen { last: *last })?))
+            }
+            Write::SeenStories { ids } => {
+                ("PUT", "/v1/stories/seen".into(), Some(serde_json::to_value(SeenStories { ids: ids.clone() })?))
+            }
+            Write::DeleteStory { id } => ("DELETE", format!("/v1/stories/{id}"), None),
+            Write::RemoveStory { id } => ("DELETE", format!("/v1/admin/stories/{id}"), None),
             Write::DeclineUsername => ("DELETE", "/v1/me/username".into(), None),
             Write::Suspend { handle, on } => (toggle(*on), format!("/v1/admin/users/{}/suspended", seg(handle)), None),
         })

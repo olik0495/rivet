@@ -1257,7 +1257,12 @@ async fn videos_can_be_posted_as_clips() {
         async move { ada.get::<Page<FeedItem>>(&path).await.items.iter().map(|i| i.item_id).collect::<Vec<_>>() }
     };
     assert_eq!(page(format!("/v1/users/{}/posts?tab=clips", ada.handle)).await, [post.id]);
-    assert_eq!(page(format!("/v1/users/{}/posts", ada.handle)).await, [quiet.id, post.id]);
+    // Clips and posts are two separate things.
+    assert_eq!(page(format!("/v1/users/{}/posts", ada.handle)).await, [quiet.id]);
+    for feed in ["/v1/feed/home", "/v1/feed/recent"] {
+        let shown = page(feed.into()).await;
+        assert!(shown.contains(&quiet.id) && !shown.contains(&post.id), "{feed}");
+    }
     let all = page("/v1/feed/clips".into()).await;
     assert!(all.contains(&post.id) && !all.contains(&quiet.id));
     // Everything goes with the account.
@@ -1389,6 +1394,181 @@ async fn banners_can_be_changed() {
 
 /// Guards the free tier: these ceilings only move on purpose.
 #[tokio::test]
+async fn a_conversation_comes_with_the_replies_below_it() {
+    let (ada, bob, eve) = (user("ada").await, user("bob").await, user("eve").await);
+    let answer = |who: &'static str, to: i64| {
+        let from = if who == "ada" { &ada } else { &bob };
+        async move {
+            from.send::<FeedItem>("POST", "/v1/posts", json!({ "body": format!("{who} to {to}"), "reply_to": to }))
+                .await
+                .item_id
+        }
+    };
+    let top = ada.post("top").await;
+    let one = answer("bob", top).await;
+    let two = answer("ada", one).await;
+    let three = answer("bob", two).await;
+    let other = answer("ada", top).await;
+    let talk = |who: &'static str, cursor: String| {
+        let from = if who == "eve" { &eve } else { &ada };
+        async move {
+            let page: Page<FeedItem> = from.get(&format!("/v1/posts/{top}/conversation{cursor}")).await;
+            (page.items.iter().map(|i| i.item_id).collect::<Vec<_>>(), page.next)
+        }
+    };
+    assert_eq!(talk("ada", String::new()).await, (vec![one, two, three, other], None));
+    // Someone you blocked is gone, and so is what was said below them.
+    let _: Toggled = eve.act("PUT", &format!("/v1/users/{}/block", bob.handle)).await;
+    assert_eq!(talk("eve", String::new()).await.0, [other]);
+    let _: Done = ada.act("DELETE", &format!("/v1/posts/{two}")).await;
+    assert_eq!(talk("ada", String::new()).await.0, [one, other]);
+
+    // Pages are counted in direct replies, and nothing comes twice.
+    let mut wanted = vec![one, other];
+    for n in 0..20 {
+        let id = answer(if n % 2 == 0 { "ada" } else { "bob" }, top).await;
+        wanted.push(id);
+    }
+    wanted.push(answer("bob", wanted[21]).await);
+    wanted.sort_unstable();
+    let (mut found, mut next) = talk("ada", String::new()).await;
+    assert!(next.is_some());
+    while let Some(cursor) = next {
+        let (more, after) = talk("ada", format!("?cursor={cursor}")).await;
+        found.extend(more);
+        next = after;
+    }
+    found.sort_unstable();
+    assert_eq!(found, wanted);
+}
+
+impl User {
+    async fn news(&self) -> Vec<(ActivityKind, String, Option<i64>, bool)> {
+        let page: Page<Activity> = self.get("/v1/activity").await;
+        page.items.into_iter().map(|a| (a.kind, a.user.handle, a.post_id, a.seen)).collect()
+    }
+    async fn unseen(&self) -> i64 {
+        self.get::<Unseen>("/v1/activity/unseen").await.count
+    }
+}
+
+#[tokio::test]
+async fn activity_shows_what_others_did() {
+    use ActivityKind::*;
+    let (ada, bob) = (user("ada").await, user("bob").await);
+    let id = ada.post("look at me").await;
+    let mut live = ada.live().await;
+    let like = format!("/v1/posts/{id}/like");
+    let _: Toggled = ada.act("PUT", &like).await;
+    assert_eq!(ada.unseen().await, 0, "what you do yourself isn't news");
+    let _: Toggled = bob.act("PUT", &like).await;
+    event(&mut live, "activity").await;
+    let _: Toggled = bob.act("PUT", &like).await;
+    let reply = bob.send::<FeedItem>("POST", "/v1/posts", json!({ "body": "hi", "reply_to": id })).await.item_id;
+    let quote = bob.send::<FeedItem>("POST", "/v1/posts", json!({ "body": "see", "quote_of": id })).await.item_id;
+    let _: Toggled = bob.act("PUT", &format!("/v1/posts/{id}/repost")).await;
+    let _: Toggled = bob.act("PUT", &format!("/v1/users/{}/follow", ada.handle)).await;
+    let who = || bob.handle.clone();
+    let all = |seen| {
+        vec![
+            (Follow, who(), None, seen),
+            (Repost, who(), Some(id), seen),
+            (Quote, who(), Some(quote), seen),
+            (Reply, who(), Some(reply), seen),
+            (Like, who(), Some(id), seen),
+        ]
+    };
+    assert_eq!(ada.news().await, all(false));
+    assert_eq!(ada.unseen().await, 5);
+    assert_eq!(bob.unseen().await, 0);
+    let page: Page<Activity> = ada.get("/v1/activity").await;
+    assert_eq!((page.items[3].text.as_str(), page.items[4].text.as_str()), ("hi", "look at me"));
+    let _: Done = ada.send("PUT", "/v1/activity", json!({ "last": page.items[0].id })).await;
+    assert_eq!((ada.unseen().await, ada.news().await), (0, all(true)));
+
+    // What's undone disappears.
+    let _: Toggled = bob.act("DELETE", &like).await;
+    let _: Toggled = bob.act("DELETE", &format!("/v1/posts/{id}/repost")).await;
+    let _: Done = bob.act("DELETE", &format!("/v1/posts/{reply}")).await;
+    let _: Toggled = bob.act("DELETE", &format!("/v1/users/{}/follow", ada.handle)).await;
+    assert_eq!(ada.news().await, [(Quote, who(), Some(quote), true)]);
+    let _: Toggled = ada.act("PUT", &format!("/v1/users/{}/block", bob.handle)).await;
+    assert!(ada.news().await.is_empty());
+}
+
+#[tokio::test]
+async fn stories_can_be_seen_answered_and_removed() {
+    let (ada, bob, eve, moderator) = (user("ada").await, user("bob").await, user("eve").await, moderator());
+    befriend(&ada, &bob).await;
+    let ids = ada.upload(&[sample(FileKind::Photo, 1, 2000)]).await;
+    for bad in [json!({ "text": "nothing" }), json!({ "photo": ids[0], "video": { "id": ids[0] } })] {
+        assert_eq!(ada.fails("POST", "/v1/stories", Some(bad)).await, "invalid");
+    }
+    let new = json!({ "photo": ids[0], "text": "good morning", "place": 40 });
+    let _: Done = ada.send("POST", "/v1/stories", new.clone()).await;
+    assert_eq!(ada.fails("POST", "/v1/stories", Some(new)).await, "upload_missing", "a file is used once");
+    let film = ada.upload(&[sample(FileKind::Video, 2, 9000), sample(FileKind::Cover, 3, 900)]).await;
+    let _: Done = ada.send("POST", "/v1/stories", json!({ "video": { "id": film[0], "cover": film[1] } })).await;
+
+    // Followers get them in their row, others find them on the profile.
+    let mine: Page<Stories> = ada.get("/v1/stories").await;
+    assert!(mine.items[0].items.iter().all(|s| s.seen && s.views == Some(0)));
+    let row: Page<Stories> = bob.get("/v1/stories").await;
+    assert_eq!((row.items.len(), row.items[0].user.handle.as_str()), (1, ada.handle.as_str()));
+    let [first, second] = row.items[0].items.as_slice() else { panic!("two stories") };
+    assert_eq!(
+        (first.text.as_str(), first.place, first.video, first.seen, first.views),
+        ("good morning", 40, false, false, None)
+    );
+    assert!(second.video && second.cover.is_some());
+    assert_eq!(fetch(&first.url).await.1.len(), 2000);
+    assert!(eve.get::<Page<Stories>>("/v1/stories").await.items.is_empty());
+    let of = format!("/v1/users/{}/stories", ada.handle);
+    assert_eq!(eve.get::<Page<Stories>>(&of).await.items[0].items.len(), 2);
+
+    // Views count once, and only the author sees by whom.
+    for _ in 0..2 {
+        let _: Done = bob.send("PUT", "/v1/stories/seen", json!({ "ids": [first.id, first.id] })).await;
+    }
+    let _: Done = ada.send("PUT", "/v1/stories/seen", json!({ "ids": [first.id] })).await;
+    assert!(bob.get::<Page<Stories>>("/v1/stories").await.items[0].items[0].seen);
+    assert_eq!(ada.get::<Page<Stories>>("/v1/stories").await.items[0].items[0].views, Some(1));
+    let viewers = format!("/v1/stories/{}/viewers", first.id);
+    let seen: Page<UserSummary> = ada.get(&viewers).await;
+    assert_eq!(seen.items.iter().map(|u| u.handle.as_str()).collect::<Vec<_>>(), [bob.handle.as_str()]);
+    assert!(bob.get::<Page<UserSummary>>(&viewers).await.items.is_empty());
+
+    // An answer goes to their chat and says so.
+    let body = chat::seal(&bob.key, &ada.key.public_key(), "nice!").unwrap();
+    let to = |story: i64| json!({ "body": body, "story": story });
+    let sent: Message = bob.send("POST", &format!("/v1/chats/{}", ada.handle), to(first.id)).await;
+    assert_eq!(sent.story, Some(first.id));
+    assert_eq!(ada.talk_with(&bob).await.items[0].story, Some(first.id));
+    let back = chat::seal(&ada.key, &bob.key.public_key(), "thanks").unwrap();
+    let wrong = json!({ "body": back, "story": first.id });
+    let sent: Message = ada.send("POST", &format!("/v1/chats/{}", bob.handle), wrong).await;
+    assert_eq!(sent.story, None, "that isn't Bob's story");
+
+    // Blocked people see nothing. Only the author and moderators can remove one.
+    let _: Toggled = ada.act("PUT", &format!("/v1/users/{}/block", eve.handle)).await;
+    assert!(eve.get::<Page<Stories>>(&of).await.items.is_empty());
+    let path = format!("/v1/stories/{}", first.id);
+    assert_eq!(bob.fails("DELETE", &path, None).await, "not_found");
+    assert_eq!(bob.fails("DELETE", &format!("/v1/admin/stories/{}", first.id), None).await, "forbidden");
+    let _: Done = ada.act("DELETE", &path).await;
+    wait_until_gone(&first.url).await;
+    let _: Done = moderator.act("DELETE", &format!("/v1/admin/stories/{}", second.id)).await;
+    wait_until_gone(&second.url).await;
+    assert!(bob.get::<Page<Stories>>("/v1/stories").await.items.is_empty());
+    // They go with the account, too.
+    let ids = ada.upload(&[sample(FileKind::Photo, 4, 2000)]).await;
+    let _: Done = ada.send("POST", "/v1/stories", json!({ "photo": ids[0] })).await;
+    let last = bob.get::<Page<Stories>>("/v1/stories").await.items[0].items[0].url.clone();
+    let _: Done = ada.send("DELETE", "/v1/me", json!({ "confirm_handle": ada.handle })).await;
+    wait_until_gone(&last).await;
+}
+
+#[tokio::test]
 async fn costs_stay_within_budget() {
     let (ada, bob) = (user("ada").await, user("bob").await);
     let _: Toggled = ada.act("PUT", &format!("/v1/users/{}/follow", bob.handle)).await;
@@ -1398,10 +1578,15 @@ async fn costs_stay_within_budget() {
     let posted = ada.raw("POST", "/v1/posts", Some(json!({ "body": "how much does this cost" }))).await;
     let id = posted.parse::<FeedItem>().unwrap().item_id;
     let mut report = vec![("post", cost(&posted), 60, 14)];
-    report.push(("like", cost(&bob.raw("PUT", &format!("/v1/posts/{id}/like"), None).await), 60, 4));
-    report.push(("repost", cost(&bob.raw("PUT", &format!("/v1/posts/{id}/repost"), None).await), 60, 7));
+    // Two of the rows tell the author (the list behind the bell).
+    report.push(("like", cost(&bob.raw("PUT", &format!("/v1/posts/{id}/like"), None).await), 65, 6));
+    report.push(("repost", cost(&bob.raw("PUT", &format!("/v1/posts/{id}/repost"), None).await), 65, 9));
     // A little more than the others: it looks for a block again inside the write.
-    report.push(("follow", cost(&bob.raw("PUT", &format!("/v1/users/{}/follow", ada.handle), None).await), 65, 6));
+    report.push(("follow", cost(&bob.raw("PUT", &format!("/v1/users/{}/follow", ada.handle), None).await), 70, 8));
+    report.push(("conversation", cost(&ada.raw("GET", &format!("/v1/posts/{id}/conversation"), None).await), 100, 0));
+    report.push(("activity", cost(&ada.raw("GET", "/v1/activity", None).await), 80, 0));
+    report.push(("unseen", cost(&ada.raw("GET", "/v1/activity/unseen", None).await), 40, 0));
+    report.push(("stories", cost(&ada.raw("GET", "/v1/stories", None).await), 20, 0));
     report.push(("home", cost(&ada.raw("GET", "/v1/feed/home", None).await), 700, 0));
     report.push(("recent", cost(&ada.raw("GET", "/v1/feed/recent", None).await), 400, 0));
     report.push(("clips", cost(&ada.raw("GET", "/v1/feed/clips", None).await), 400, 0));

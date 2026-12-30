@@ -1,7 +1,7 @@
 import { h } from "./dom";
-import { state } from "./state";
+import { calm, state } from "./state";
 
-export interface View { title: string; node: HTMLElement; /** Called when the view leaves the screen. */ leave?: () => void; /** Called when it comes back. */ enter?: () => void }
+export interface View { title: string; node: HTMLElement; /** Called when the view leaves the screen. */ leave?: () => void; /** Called when it comes back. */ enter?: () => void; /** Looks for something new without starting over. */ refresh?: () => unknown }
 type Render = (parts: string[], query: URLSearchParams) => View;
 
 interface Kept { view: View; top: number }
@@ -24,7 +24,7 @@ export function startRouter(scroller: HTMLElement, place: HTMLElement, draw: Ren
 }
 
 export function go(to: string, replace = false): void {
-  if (to === path() && !replace) { main.scrollTo({ top: 0 }); refresh(); return; }
+  if (to === path() && !replace) { main.scrollTo({ top: 0, behavior: calm.matches ? "instant" : "smooth" }); void refreshView(); return; }
   const before = path();
   const key = replace ? (current?.key ?? 0) : (current?.key ?? 0) + 1;
   history[replace ? "replaceState" : "pushState"]({ key, run }, "", `#${to}`);
@@ -33,6 +33,17 @@ export function go(to: string, replace = false): void {
 
 export function refresh(): void {
   if (current) { kept.delete(current.key); show(current.key, false, "still"); }
+}
+
+export async function refreshView(): Promise<void> {
+  if (current?.view.refresh) await current.view.refresh(); else refresh();
+}
+
+/** To the tab next to this one, after a swipe. */
+export function swipeTo(to: string, way: "next" | "prev"): void {
+  const key = (current?.key ?? 0) + 1;
+  history.pushState({ key, run }, "", `#${to}`);
+  show(key, false, way);
 }
 
 /** Screens that were kept in memory are drawn again when you go back to them. */
@@ -45,7 +56,7 @@ export const back = () => (current && current.key > 0 ? history.back() : go("/ho
 /** The screens in the menu. Going between them is a fade, going into something slides. */
 const ROOTS = new Set(["home", "explore", "clips", "chats", "settings"]);
 const root = (to: string) => to.split(/[/?]/)[1] ?? "home";
-type Move = "swap" | "forward" | "back" | "still";
+type Move = "swap" | "forward" | "back" | "still" | "next" | "prev";
 
 function show(key: number, restore: boolean, move: Move): void {
   if (current) {
