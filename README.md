@@ -79,6 +79,8 @@ npx wrangler secret put STORAGE_KEY
 npx wrangler deploy
 ```
 
+Or write both into `secrets/backblaze.txt`, on lines that start with `keyID:` and `applicationKey:`, and run `node scripts/storage-keys.mjs`.
+
 The first 10 GB are free. Rivet stops at 9 GB in total, 2 GB per account and 500 MB per account and day (table `limits`). Downloads have a daily limit, see [Known limits](#known-limits).
 
 To make yourself a moderator, sign up in the app, then run:

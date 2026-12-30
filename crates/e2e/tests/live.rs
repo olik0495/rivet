@@ -2,8 +2,8 @@
 //! them, and deletes them again:
 //!   RIVET_TEST_API=https://... cargo test -p rivet-e2e --test live -- --ignored
 #![allow(clippy::unwrap_used)]
-use rivet_client::{ApiClient, Keypair, chat};
-use rivet_types::api::*;
+use rivet_client::{ApiClient, Keypair, chat, upload::File};
+use rivet_types::{api::*, upload::FileKind};
 use serde_json::{Value, json};
 
 struct User {
@@ -118,7 +118,31 @@ async fn use_it(a: &User, b: &User) -> Result<(), String> {
     expect(a.call("GET", "/v1/admin/reports", None).await.is_err(), "anyone can read reports")?;
     expect(b.call("POST", "/v1/posts", Some(json!({ "body": "x".repeat(301) }))).await.is_err(), "too long a post")?;
     a.call("DELETE", &format!("/v1/posts/{post}"), None).await?;
-    Ok(())
+    share_a_photo(a, b).await
+}
+
+/// Sends a photo to the real storage, looks at it, and deletes it.
+async fn share_a_photo(a: &User, b: &User) -> Result<(), String> {
+    let data = [vec![0xFF, 0xD8, 0xFF, 0xE0], vec![7; 4000]].concat();
+    let photo = File::new(FileKind::Photo, data.clone()).map_err(|e| e.message.to_string())?;
+    let ids = a.api.upload(&a.key, &[photo], |_| true).await.map_err(|e| format!("{} ({})", e.code, e.message))?;
+    let new = json!({ "photos": [{ "id": ids[0], "width": 4, "height": 3 }] });
+    let post = a.call("POST", "/v1/posts", Some(new)).await?["item_id"].as_i64().ok_or("no photo post")?;
+    let seen = b.call("GET", &format!("/v1/posts/{post}"), None).await?;
+    let link = seen["items"][0]["post"]["photos"][0]["url"].as_str().ok_or("no photo")?.to_owned();
+    let http = rivet_client::http_builder().build().map_err(|e| e.to_string())?;
+    let shown = http.get(&link).send().await.map_err(|e| e.to_string())?;
+    if shown.status() != 200 || shown.bytes().await.map_err(|e| e.to_string())? != data {
+        return Err("the photo can't be loaded".into());
+    }
+    a.call("DELETE", &format!("/v1/posts/{post}"), None).await?;
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        if http.get(&link).send().await.is_ok_and(|r| r.status() == 404) {
+            return Ok(());
+        }
+    }
+    Err("the photo is still there after its post was deleted".into())
 }
 
 #[tokio::test]
