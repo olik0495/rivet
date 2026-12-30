@@ -186,7 +186,7 @@ try {
   await phone.click(".profile .button", "Follow");
   await phone.until("document.querySelector('.profile .avatar.online')", "Bruno's green dot");
   await phone.text("Online");
-  await phone.until("[...document.querySelectorAll('.counts > *')].at(-1)?.textContent.replace(/\\s/g, '') === '2followers'", "two followers");
+  await phone.until("[...document.querySelectorAll('.counts > *')].at(-2)?.textContent.replace(/\\s/g, '') === '2followers'", "two followers");
   await shot("10-online");
   await phone.click(".chat-button");
   await phone.text("Only the two of you can read this chat");

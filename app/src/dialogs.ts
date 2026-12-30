@@ -1,4 +1,4 @@
-import { asError, checkClip, exportKey, fileDrop, setPassword, share, write } from "./api";
+import { acceptUsername, asError, checkClip, exportKey, fileDrop, setPassword, share, write } from "./api";
 import { busy, h, icon, svg, toast, type Child } from "./dom";
 import { choose, hand, preparePhoto, prepareVideo, type Picture, type Video } from "./files";
 import { avatar } from "./format";
@@ -117,6 +117,12 @@ export function compose(options: { reply?: EmbeddedPost; quote?: EmbeddedPost; c
     field("Cover image link (optional)", poster), field("Credit (optional)", credit),
     h("p", { class: "hint" }, "Whoever hosts the file can see the IP address of people who watch it. Only share videos you're allowed to."),
     h("div", { class: "row end" }, h("button", { class: "link", type: "button", onclick: () => { clip = false; url.value = ""; update(); } }, "Remove link")));
+  // Where a video shows up.
+  const place = (value: string, title: string, text: string, checked = false) =>
+    h("label", null, h("input", { type: "radio", name: "place", value, checked }), h("b", null, title), h("small", null, text));
+  const only = place("feed", "Just a post", "Shown in feeds and on your profile.");
+  const places = h("div", { class: "places", role: "radiogroup", "aria-label": "Where to show the video", hidden: true },
+    place("clips", "Clips and feed", "Also in the full-screen Clips.", true), only);
   const send = h("button", { class: "button", type: "submit" }, reply ? "Reply" : "Post");
   const added = h("div", { class: "added", hidden: true });
   const bar = h("progress", { max: 1, value: 0 });
@@ -178,6 +184,7 @@ export function compose(options: { reply?: EmbeddedPost; quote?: EmbeddedPost; c
     dial.setAttribute("visibility", n ? "visible" : "hidden");
     send.disabled = !!working || !!sending || n > MAX || (n === 0 && !photos.length && !video && !(clip && url.value.trim()));
     clipFields.hidden = !clip;
+    places.hidden = !clip && !video;
     // Photos, a video and a link don't go together.
     tools.forEach((t, i) => { t.disabled = !!working || !!sending || clip || !!video || (i ? photos.length > 0 : photos.length >= 4); });
   };
@@ -197,6 +204,7 @@ export function compose(options: { reply?: EmbeddedPost; quote?: EmbeddedPost; c
           if (poster.value.trim()) post.poster_url = poster.value;
           if (credit.value.trim()) post.credit = credit.value;
         }
+        if ((post.media_url || video) && only.querySelector("input")!.checked) post.feed_only = true;
         let item: FeedItem;
         if (photos.length || video) {
           sending = [];
@@ -222,7 +230,7 @@ export function compose(options: { reply?: EmbeddedPost; quote?: EmbeddedPost; c
         update();
       }
     },
-  }, h("div", { class: "write" }, avatar(state.me!), text), added, reply || quote ? null : clipFields, doing, error,
+  }, h("div", { class: "write" }, avatar(state.me!), text), added, reply || quote ? null : [clipFields, places], doing, error,
     h("div", { class: "row toolbar" }, tools, h("span", { class: "grow" }), count, meter, send));
   form.addEventListener("input", update);
   text.addEventListener("paste", (e) => {
@@ -326,6 +334,42 @@ export function changePassword(done?: () => void): void {
       : "Use the new password the next time you log in. Devices that are already logged in stay logged in."),
     passwordField("New password", input, PASSWORD_HINT), error,
     h("div", { class: "row end" }, save)));
+}
+
+/** The username is all over the app, so it starts again with the new one. */
+export function restartAs(handle: string): void {
+  sessionStorage.setItem("notice", `You're @${handle} now. Log in with that name from now on.`);
+  location.hash = "#/home";
+  location.reload();
+}
+
+/** Asks whether to take the username a moderator suggested. */
+export function askRename(): void {
+  const me = state.me, to = me?.rename_to;
+  document.querySelector<HTMLDialogElement>("dialog.rename")?.close();
+  if (!me || !to || me.suspended) return;
+  const input = h("input", { type: "password", autocomplete: "current-password", autocapitalize: "none", spellcheck: "false", required: true });
+  const error = h("p", { class: "error", role: "alert" });
+  const accept = h("button", { class: "button", type: "submit" }, `Change to @${to}`);
+  const el = dialog("A new username?", h("form", {
+    onsubmit: async (e: Event) => {
+      e.preventDefault();
+      if (accept.disabled) return;
+      accept.disabled = true;
+      error.textContent = "";
+      try {
+        await acceptUsername(to, input.value);
+        restartAs(to);
+      } catch (e) { error.textContent = asError(e).message; accept.disabled = false; }
+    },
+  }, h("p", null, "A moderator suggests changing your username from ", h("b", null, `@${me.handle}`), " to ", h("b", null, `@${to}`), ". It only changes if you agree."),
+    h("p", { class: "hint" }, "Your posts, chats and followers stay, and so does your password. Nobody else can take your old username."),
+    me.has_password === false ? null : passwordField("Your password", input), error,
+    h("div", { class: "row end wrap" }, h("button", { class: "button quiet", type: "button", onclick: busy(async () => {
+      try { await write({ kind: "decline_username" }); me.rename_to = null; el.close(); toast("Your username stays the same."); }
+      catch (e) { error.textContent = asError(e).message; }
+    }) }, `Keep @${me.handle}`), accept)));
+  el.classList.add("rename");
 }
 
 export function backup(onclose?: () => void): void {

@@ -3,14 +3,17 @@ use crate::{
     auth::{Viewer, now},
     db::{Db, V, rows},
     error::{ApiError, Res},
-    feeds, posts, users,
+    feeds,
+    hub::Live,
+    posts, users,
 };
 use rivet_types::{
-    api::{AdminAction, NewReport, PAGE_SIZE, Page, Report},
+    api::{AdminAction, NewReport, PAGE_SIZE, Page, Report, SuggestUsername},
     validate,
 };
 use serde::Deserialize;
-use worker::D1PreparedStatement;
+use serde_json::json;
+use worker::{D1PreparedStatement, Env};
 
 #[derive(Deserialize)]
 struct Id {
@@ -182,6 +185,37 @@ pub async fn remove_banner(db: &Db, me: &Viewer, handle: &str) -> Res<()> {
     me.require_admin()?;
     let (id, _) = users::profile(db, me, handle).await?;
     me.commit(db, vec![users::drop_banner(db, id)?, log(db, me, "remove_banner", &format!("user:{id}"))?]).await?;
+    Ok(())
+}
+
+/// Suggests another username, or takes the suggestion back. Nothing changes
+/// until the owner agrees: see `users::accept_username`.
+pub async fn suggest_username(env: &Env, db: &Db, me: &Viewer, handle: &str, new: Option<SuggestUsername>) -> Res<()> {
+    me.require_admin()?;
+    let (id, profile) = users::profile(db, me, handle).await?;
+    let name = new.map(|n| validate::handle(&n.username)).transpose()?;
+    if let Some(name) = &name {
+        if profile.suspended {
+            return Err(ApiError::invalid("Lift the suspension first, or they can't agree."));
+        }
+        if *name == profile.handle {
+            return Err(ApiError::invalid("That's already their username."));
+        }
+        let taken: Option<Id> = db
+            .first(
+                "SELECT 1 AS id WHERE EXISTS (SELECT 1 FROM users WHERE handle = ?1) \
+                 OR EXISTS (SELECT 1 FROM retired_handles WHERE handle_hash = ?2 AND user_id IS NOT ?3)",
+                &[V::S(name), V::S(&users::handle_hash(env, name)?), V::I(id)],
+            )
+            .await?;
+        if taken.is_some() {
+            return Err(ApiError::new(409, "handle_taken", "That username is already taken."));
+        }
+    }
+    let action = if name.is_some() { "suggest_username" } else { "withdraw_username" };
+    let change = users::suggest_username(db, id, name.as_deref())?;
+    me.commit(db, vec![change, log(db, me, action, &format!("user:{id}"))?]).await?;
+    Live(env).push(vec![(id, json!({ "type": "account" }))]).await;
     Ok(())
 }
 

@@ -834,6 +834,8 @@ async fn moderation() {
         ("POST", "/v1/admin/reports/1".into(), Some(json!({ "action": "dismiss" }))),
         ("DELETE", format!("/v1/admin/posts/{id}"), None),
         ("PUT", format!("/v1/admin/users/{}/suspended", bob.handle), None),
+        ("PUT", format!("/v1/admin/users/{}/username", bob.handle), Some(json!({ "username": "someone_new" }))),
+        ("DELETE", format!("/v1/admin/users/{}/username", bob.handle), None),
     ] {
         assert_eq!(ada.fails(method, &path, body).await, "forbidden", "{path}");
     }
@@ -864,6 +866,103 @@ async fn moderation() {
     assert!(ada.view(second).await.is_none());
     let left: Page<Report> = moderator.get("/v1/admin/reports").await;
     assert!(left.items.iter().all(|r| r.subject != bob.handle));
+}
+
+#[tokio::test]
+async fn a_username_changes_when_its_owner_agrees() {
+    let (key, me) = with_password("old_name", "correct horse").await.unwrap();
+    assert_eq!(me.rename_to, None);
+    let (pat, bob, moderator) = (User { api: api(), key, handle: me.handle }, user("bob").await, moderator());
+    befriend(&pat, &bob).await;
+    pat.write_to(&bob, "before").await;
+    let (mut pats, mut bobs) = (pat.live().await, bob.live().await);
+    let suggest = |handle: &str| format!("/v1/admin/users/{handle}/username");
+    let lock = |name: &'static str, password: &'static str| {
+        let key = &pat.key;
+        async move { rivet_client::derive(name, password).await.unwrap().lock(key).unwrap() }
+    };
+    let accept = |name: &str, lock: Option<PasswordLock>| json!({ "username": name, "password": lock });
+
+    // Nobody can pick a new name by themselves, and taken names are refused.
+    let own = accept("new_name", Some(lock("new_name", "correct horse").await));
+    assert_eq!(pat.fails("PUT", "/v1/me/username", Some(own.clone())).await, "no_rename");
+    let ask = |name: &str| Some(json!({ "username": name }));
+    assert_eq!(moderator.fails("PUT", &suggest("old_name"), ask(&bob.handle)).await, "handle_taken");
+    for bad in ["x", "admin", "old_name", "no spaces"] {
+        assert_eq!(moderator.fails("PUT", &suggest("old_name"), ask(bad)).await, "invalid", "{bad}");
+    }
+
+    // A suggestion changes nothing by itself, and can be taken back or declined.
+    let _: Done = moderator.send("PUT", &suggest("old_name"), json!({ "username": "New_Name" })).await;
+    event(&mut pats, "account").await;
+    assert_eq!(pat.get::<Me>("/v1/me").await.rename_to.as_deref(), Some("new_name"));
+    assert_eq!(moderator.get::<Profile>("/v1/users/old_name").await.rename_to.as_deref(), Some("new_name"));
+    assert_eq!(bob.get::<Profile>("/v1/users/old_name").await.rename_to, None, "only moderators see it");
+    let _: Done = moderator.act("DELETE", &suggest("old_name")).await;
+    assert_eq!(pat.fails("PUT", "/v1/me/username", Some(own.clone())).await, "no_rename");
+    let _: Done = moderator.send("PUT", &suggest("old_name"), json!({ "username": "new_name" })).await;
+    let _: Done = pat.act("DELETE", "/v1/me/username").await;
+    assert_eq!(pat.get::<Me>("/v1/me").await.rename_to, None);
+    assert_eq!(
+        pat.api.key_from_password("old_name", "correct horse").await.unwrap().public_key(),
+        pat.key.public_key()
+    );
+
+    // Agreeing takes the password along, and only to the suggested name.
+    let _: Done = moderator.send("PUT", &suggest("old_name"), json!({ "username": "new_name" })).await;
+    assert_eq!(pat.fails("PUT", "/v1/me/username", Some(accept("new_name", None))).await, "invalid");
+    assert_eq!(pat.fails("PUT", "/v1/me/username", Some(accept("other_name", None))).await, "no_rename");
+    let me: Me = pat.send("PUT", "/v1/me/username", own).await;
+    assert_eq!((me.handle.as_str(), me.has_password, me.rename_to), ("new_name", true, None));
+    assert_eq!(me.display_name, "new_name", "a name that was never changed follows");
+    event(&mut bobs, "renamed").await;
+    let found = pat.api.key_from_password("new_name", "correct horse").await.unwrap();
+    assert_eq!(found.public_key(), pat.key.public_key());
+    assert_eq!(pat.api.key_from_password("old_name", "correct horse").await.unwrap_err().code, "wrong_password");
+    assert_eq!(bob.fails("GET", "/v1/users/old_name", None).await, "not_found");
+    let chat = bob.chats().await.remove(0);
+    assert_eq!((chat.user.handle.as_str(), chat.can_chat), ("new_name", true));
+
+    // The old name is only free for the same person.
+    assert_eq!(with_password("old_name", "correct horse").await.unwrap_err().code, "handle_taken");
+    assert_eq!(moderator.fails("PUT", &suggest(&bob.handle), ask("old_name")).await, "handle_taken");
+    let _: Done = moderator.send("PUT", &suggest("new_name"), json!({ "username": "old_name" })).await;
+    let back = accept("old_name", Some(lock("old_name", "correct horse").await));
+    assert_eq!(pat.send::<Me>("PUT", "/v1/me/username", back).await.handle, "old_name");
+    let _: Done = pat.send("DELETE", "/v1/me", json!({ "confirm_handle": "old_name" })).await;
+    for name in ["old_name", "new_name"] {
+        assert_eq!(with_password(name, "correct horse").await.unwrap_err().code, "handle_taken");
+    }
+
+    // Someone else took the name in the meantime. Accounts without a password only agree.
+    let _: Done = moderator.send("PUT", &suggest(&bob.handle), json!({ "username": "wanted_name" })).await;
+    with_password("wanted_name", "correct horse").await.unwrap();
+    assert_eq!(bob.fails("PUT", "/v1/me/username", Some(accept("wanted_name", None))).await, "handle_taken");
+    let _: Done = moderator.send("PUT", &suggest(&bob.handle), json!({ "username": "bob_two" })).await;
+    let me: Me = bob.send("PUT", "/v1/me/username", accept("bob_two", None)).await;
+    assert_eq!((me.handle.as_str(), me.display_name.as_str(), me.has_password), ("bob_two", "bob", false));
+}
+
+#[tokio::test]
+async fn likes_add_up_on_the_profile() {
+    let (ada, bob, moderator) = (user("ada").await, user("bob").await, moderator());
+    let likes = || async { bob.get::<Profile>(&format!("/v1/users/{}", ada.handle)).await.likes };
+    let (one, two) = (ada.post("one").await, ada.post("two").await);
+    for (who, id) in [(&bob, one), (&bob, two), (&ada, two)] {
+        let _: Toggled = who.act("PUT", &format!("/v1/posts/{id}/like")).await;
+        let _: Toggled = who.act("PUT", &format!("/v1/posts/{id}/like")).await;
+    }
+    assert_eq!(likes().await, 3);
+    let _: Toggled = bob.act("DELETE", &format!("/v1/posts/{one}/like")).await;
+    assert_eq!(likes().await, 2);
+    // Likes go with the post, once.
+    let _: Done = moderator.act("DELETE", &format!("/v1/admin/posts/{two}")).await;
+    assert_eq!(likes().await, 0);
+    let _: Toggled = bob.act("PUT", &format!("/v1/posts/{one}/like")).await;
+    assert_eq!(likes().await, 1);
+    let _: Done = bob.send("DELETE", "/v1/me", json!({ "confirm_handle": bob.handle })).await;
+    let left = ada.get::<Profile>(&format!("/v1/users/{}", ada.handle)).await;
+    assert_eq!(left.likes, 0, "likes of a deleted account are gone");
 }
 
 #[tokio::test]
@@ -1147,8 +1246,20 @@ async fn videos_can_be_posted_as_clips() {
     let media = post.media.unwrap();
     assert_eq!(fetch(&media.url).await.1.len(), 300_000);
     assert_eq!(fetch(media.poster.as_ref().unwrap()).await.1.len(), 4000);
-    let clips: Page<FeedItem> = ada.get(&format!("/v1/users/{}/posts?tab=clips", ada.handle)).await;
-    assert_eq!(clips.items.len(), 1);
+    assert!(media.in_clips);
+    // Or only as a post.
+    let ids = ada.upload(&[sample(FileKind::Video, 3, 5000)]).await;
+    let new = json!({ "body": "not a clip", "video": { "id": ids[0] }, "feed_only": true });
+    let quiet = ada.send::<FeedItem>("POST", "/v1/posts", new).await.post.unwrap();
+    assert!(!quiet.media.unwrap().in_clips);
+    let page = |path: String| {
+        let ada = &ada;
+        async move { ada.get::<Page<FeedItem>>(&path).await.items.iter().map(|i| i.item_id).collect::<Vec<_>>() }
+    };
+    assert_eq!(page(format!("/v1/users/{}/posts?tab=clips", ada.handle)).await, [post.id]);
+    assert_eq!(page(format!("/v1/users/{}/posts", ada.handle)).await, [quiet.id, post.id]);
+    let all = page("/v1/feed/clips".into()).await;
+    assert!(all.contains(&post.id) && !all.contains(&quiet.id));
     // Everything goes with the account.
     let _: Done = ada.send("DELETE", "/v1/me", json!({ "confirm_handle": ada.handle })).await;
     wait_until_gone(&media.url).await;

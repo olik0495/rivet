@@ -16,7 +16,7 @@ use cache::Cache;
 use requests::{Read, Write};
 use rivet_client::{ApiClient, ClientError, Keypair, keyfile, password};
 use rivet_types::{
-    api::{DeleteAccount, Done, Me, Signup},
+    api::{DeleteAccount, Done, Me, NewUsername, Signup},
     validate,
 };
 use serde::Serialize;
@@ -187,6 +187,35 @@ async fn set_password(app: AppHandle, password: String) -> Res<Loaded> {
     Ok(fresh(&state, Some("me"), to_value(&me)?))
 }
 
+/// Agrees to the username a moderator suggested. The password is checked first:
+/// it gets tied to the new name, and a typo would lock the account.
+#[tauri::command]
+async fn accept_username(app: AppHandle, username: String, password: String) -> Res<Loaded> {
+    let state = app.state::<State>();
+    let key = state.key().await?;
+    let me: Me = state.api.get(&key, "/v1/me").await?;
+    let username = validate::handle(&username).map_err(|m| ClientError::new("invalid", m))?;
+    // An earlier try got through, but its answer was lost.
+    if me.handle == username {
+        return Ok(fresh(&state, Some("me"), to_value(&me)?));
+    }
+    let lock = if me.has_password {
+        let wrong = || ClientError::new("wrong_password", "That isn't your password.");
+        let found = state.api.key_from_password(&me.handle, &password).await;
+        let same = found.map_err(|e| if e.code == "wrong_password" { wrong() } else { e })?;
+        if same.public_key() != key.public_key() {
+            return Err(wrong());
+        }
+        password::check_new(&username, &password)?;
+        Some(rivet_client::derive(&username, &password).await?.lock(&key)?)
+    } else {
+        None
+    };
+    let new = NewUsername { username, password: lock };
+    let me: Me = state.api.call(&key, "PUT", "/v1/me/username", Some(&new)).await?;
+    Ok(fresh(&state, Some("me"), to_value(&me)?))
+}
+
 #[tauri::command]
 async fn login(app: AppHandle, username: String, password: String) -> Res<Loaded> {
     let key = app.state::<State>().api.key_from_password(&username, &password).await?;
@@ -305,6 +334,7 @@ async fn write(state: tauri::State<'_, State>, request: Write) -> Res<Value> {
             Write::ShowOnline { on } => update_saved(&state, &json!({ "show_online": on })),
             Write::ShowFollowing { on } => update_saved(&state, &json!({ "show_following": on })),
             Write::RemovePicture => update_saved(&state, &json!({ "picture": null })),
+            Write::DeclineUsername => update_saved(&state, &json!({ "rename_to": null })),
             _ => {}
         }
     }
@@ -419,6 +449,7 @@ pub fn run() {
         signup,
         login,
         set_password,
+        accept_username,
         import_key,
         pick_backup,
         export_key,
@@ -456,6 +487,7 @@ pub fn run() {
         signup,
         login,
         set_password,
+        accept_username,
         import_key,
         pick_backup,
         export_key,

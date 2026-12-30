@@ -2,6 +2,7 @@
 import { asError, liveStart, liveStop, read } from "./api";
 import { tell, wanted } from "./notifications";
 import { h, toast } from "./dom";
+import { forgetScreens } from "./router";
 import { state } from "./state";
 import type { Chat, ChatMessage, LiveEvent, Page, Streak, User } from "./types";
 
@@ -84,6 +85,11 @@ function hear(event: LiveEvent): void {
     case "offline":
       clearTimeout(lost);
       lost = setTimeout(() => [...online].forEach(forget), 8000);
+      break;
+    case "account": say("account"); break;
+    case "renamed":
+      void refreshInbox();
+      forgetScreens();
       break;
     case "presence":
       if (event.online) setOnline(event.handle, true); else goesOffline(event.handle);

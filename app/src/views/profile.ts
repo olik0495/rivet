@@ -63,6 +63,24 @@ function followButton(profile: Profile, followers: HTMLElement): HTMLElement[] {
   return [chat, button];
 }
 
+/** For moderators. The change only happens once the owner agrees. */
+function suggestUsername(handle: string): void {
+  const name = h("input", { autocomplete: "off", autocapitalize: "none", spellcheck: "false", maxlength: 21, required: true });
+  const error = h("p", { class: "error", role: "alert" });
+  const el = dialog("Change username", h("form", {
+    onsubmit: async (e: Event) => {
+      e.preventDefault();
+      try {
+        await write({ kind: "suggest_username", handle, username: name.value });
+        el.close(); refresh();
+        toast(`Asked. It changes when @${handle} agrees.`);
+      } catch (err) { error.textContent = asError(err).message; }
+    },
+  }, h("p", null, `@${handle} gets asked in Rivet and has to agree. Until then nothing changes.`),
+    field("New username", name, "3 to 20 letters, numbers or underscores."), error,
+    h("div", { class: "row end" }, h("button", { class: "button", type: "submit" }, "Ask them"))));
+}
+
 function unblock(handle: string): HTMLElement {
   return h("button", { class: "button quiet", onclick: busy(async () => {
     try { await write({ kind: "block", handle, on: false }); toast(`Unblocked @${handle}.`); refresh(); } catch (e) { toast(asError(e).message); }
@@ -80,6 +98,9 @@ function head(p: Profile): HTMLElement {
     if (state.me?.is_admin && p.banner && "url" in p.banner) items.push({ label: "Remove banner", danger: true, run: () => confirm("Remove this banner?", "It will be removed for everyone and logged.", "Remove", async () => {
       await write({ kind: "remove_banner_of", handle: p.handle }); refresh();
     }) });
+    if (state.me?.is_admin) items.push(p.rename_to
+      ? { label: "Take back new username", run: async () => { try { await write({ kind: "withdraw_username", handle: p.handle }); toast("Taken back."); refresh(); } catch (e) { toast(asError(e).message); } } }
+      : { label: "Change username", run: () => suggestUsername(p.handle) });
     if (state.me?.is_admin) items.push({ label: p.suspended ? "Lift suspension" : "Suspend account", danger: !p.suspended, run: async () => {
       try { await write({ kind: "suspend", handle: p.handle, on: !p.suspended }); refresh(); } catch (e) { toast(asError(e).message); }
     } });
@@ -92,12 +113,13 @@ function head(p: Profile): HTMLElement {
     p.is_me ? h("button", { class: "round", "aria-label": "Change banner", title: "Change banner", onclick: () => changeBanner(p) }, icon("camera")) : null), h("div", { class: "row" },
     h("div", { class: "face-big" }, avatar(p), p.is_me ? h("button", { class: "round", "aria-label": "Change picture", title: "Change picture", onclick: () => choosePicture() }, icon("camera")) : null),
     h("span", { class: "grow" }), actions),
-    h("h2", null, p.display_name), h("p", { class: "handle" }, `@${p.handle}`, h("span", { class: "tag on" }, "Online"), p.follows_viewer ? h("span", { class: "tag" }, "Follows you") : null),
+    h("h2", null, p.display_name), h("p", { class: "handle" }, `@${p.handle}`, h("span", { class: "tag on" }, "Online"), p.follows_viewer ? h("span", { class: "tag" }, "Follows you") : null, p.rename_to ? h("span", { class: "tag" }, `Asked to become @${p.rename_to}`) : null),
     p.bio ? h("p", { class: "body" }, rich(p.bio)) : null,
     h("p", { class: "counts" }, h("span", null, h("strong", null, number(p.posts)), p.posts === 1 ? " post" : " posts"), p.following_hidden
       ? h("span", { title: "Only they can see whom they follow" }, h("strong", null, number(p.following)), " following")
       : h("a", { href: `#/u/${p.handle}/following` }, h("strong", null, number(p.following)), " following"),
-      h("a", { href: `#/u/${p.handle}/followers` }, followers, p.followers === 1 ? " follower" : " followers")),
+      h("a", { href: `#/u/${p.handle}/followers` }, followers, p.followers === 1 ? " follower" : " followers"),
+      h("span", { title: "Likes on all posts together" }, h("strong", null, number(p.likes ?? 0)), p.likes === 1 ? " like" : " likes")),
     h("p", { class: "hint" }, `Joined ${joined.format(p.created_at * 1000)}`));
 }
 

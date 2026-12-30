@@ -10,14 +10,15 @@ use crate::{
 };
 use rivet_types::{
     api::{
-        BANNER_LOOKS, Banner, DeleteAccount, EditProfile, Me, NewBanner, PAGE_SIZE, Page, PasswordLock, PasswordLogin,
-        Picture, PictureId, Profile, Signup, Toggled, UserSummary, Vault,
+        BANNER_LOOKS, Banner, DeleteAccount, EditProfile, Me, NewBanner, NewUsername, PAGE_SIZE, Page, PasswordLock,
+        PasswordLogin, Picture, PictureId, Profile, Signup, Toggled, UserSummary, Vault,
     },
     picture, signing,
     upload::FileKind,
     validate,
 };
 use serde::Deserialize;
+use serde_json::json;
 use worker::{D1PreparedStatement, Env};
 
 /// In SQL, the name of a user `u`. A suspended name may be the reason for the
@@ -27,7 +28,7 @@ pub const SHOWN_PICTURE: &str = "CASE u.status WHEN 0 THEN u.picture END";
 
 /// Keyed with the server's secret. A plain hash of something as short as a
 /// handle could be undone by trying them all.
-fn handle_hash(env: &Env, handle: &str) -> Res<String> {
+pub fn handle_hash(env: &Env, handle: &str) -> Res<String> {
     auth::fingerprint(env, "retired-handle", handle)
 }
 
@@ -123,6 +124,79 @@ pub async fn set_password(env: &Env, db: &Db, me: &Viewer, lock: PasswordLock) -
     )
     .await?;
     Ok(())
+}
+
+/// Takes the username a moderator suggested. The old one stays reserved: only
+/// the same person can get it back.
+pub async fn accept_username(env: &Env, db: &Db, me: &Viewer, new: NewUsername) -> Res<Me> {
+    let handle = validate::handle(&new.username)?;
+    if me.rename_to.as_deref() != Some(handle.as_str()) {
+        return Err(ApiError::new(409, "no_rename", "This suggestion was taken back. Your username stays the same."));
+    }
+    let lock = new.password.as_ref().map(|lock| stored_lock(env, &handle, lock)).transpose()?;
+    if me.has_password && lock.is_none() {
+        return Err(ApiError::invalid("Enter your password to change your username."));
+    }
+    let (check, vault) = lock.as_ref().map_or((V::N, V::N), |(check, vault)| (V::S(check), V::S(vault)));
+    #[derive(Deserialize)]
+    struct Peer {
+        peer_id: i64,
+    }
+    let results = me
+        .commit(
+            db,
+            vec![
+                // A name that was never changed was the old username.
+                db.stmt(
+                    "UPDATE users SET handle = ?2, rename_to = NULL, password_check = ?3, vault = ?4, \
+                     display_name = CASE LOWER(display_name) WHEN handle THEN ?2 ELSE display_name END \
+                     WHERE id = ?1 AND rename_to = ?2 AND (?4 IS NOT NULL OR vault IS NULL) \
+                     AND NOT EXISTS (SELECT 1 FROM retired_handles WHERE handle_hash = ?5 AND user_id IS NOT ?1) \
+                     RETURNING id AS peer_id",
+                    &[V::I(me.id), V::S(&handle), check, vault, V::S(&handle_hash(env, &handle)?)],
+                )?,
+                db.stmt(
+                    "INSERT OR REPLACE INTO retired_handles (handle_hash, user_id) \
+                     SELECT ?3, ?1 WHERE EXISTS (SELECT 1 FROM users WHERE id = ?1 AND handle = ?2)",
+                    &[V::I(me.id), V::S(&handle), V::S(&handle_hash(env, &me.handle)?)],
+                )?,
+                db.stmt("SELECT peer_id FROM chats WHERE user_id = ?1", &[V::I(me.id)])?,
+            ],
+        )
+        .await?;
+    if rows::<Peer>(&results[0])?.is_empty() {
+        return Err(ApiError::new(409, "handle_taken", "That username is already taken."));
+    }
+    // Everyone they chat with gets the new name now, and their own apps come
+    // back with it.
+    let mut told = vec![(me.id, json!({ "type": "account" }))];
+    told.extend(rows::<Peer>(&results[2])?.iter().map(|p| (p.peer_id, json!({ "type": "renamed" }))));
+    Live(env).push(told).await;
+    Live(env).drop(me.id).await;
+    let row: Option<Named> = db.first("SELECT display_name, bio FROM users WHERE id = ?1", &[V::I(me.id)]).await?;
+    let row = row.ok_or_else(ApiError::not_found)?;
+    Ok(Me {
+        handle,
+        display_name: row.display_name,
+        bio: row.bio,
+        is_admin: me.is_admin,
+        suspended: me.suspended,
+        has_password: lock.is_some(),
+        show_online: me.show_online,
+        show_following: me.show_following,
+        picture: me.picture,
+        rename_to: None,
+    })
+}
+
+/// Keeps the current username.
+pub async fn decline_username(db: &Db, me: &Viewer) -> Res<()> {
+    me.commit(db, vec![suggest_username(db, me.id, None)?]).await?;
+    Ok(())
+}
+
+pub fn suggest_username(db: &Db, id: i64, handle: Option<&str>) -> Res<D1PreparedStatement> {
+    db.stmt("UPDATE users SET rename_to = ?2 WHERE id = ?1", &[V::I(id), V::O(handle)])
 }
 
 pub async fn set_show_online(env: &Env, db: &Db, me: &Viewer, on: bool) -> Res<()> {
@@ -260,16 +334,18 @@ pub async fn signup(env: &Env, db: &Db, incoming: &Incoming, signed: &Signed) ->
         show_online: true,
         show_following: true,
         picture: None,
+        rename_to: None,
     })
 }
 
+#[derive(Deserialize)]
+struct Named {
+    display_name: String,
+    bio: String,
+}
+
 pub async fn me(db: &Db, viewer: &Viewer) -> Res<Me> {
-    #[derive(Deserialize)]
-    struct Row {
-        display_name: String,
-        bio: String,
-    }
-    let row: Row = db
+    let row: Named = db
         .first("SELECT display_name, bio FROM users WHERE id = ?1", &[V::I(viewer.id)])
         .await?
         .ok_or_else(ApiError::not_found)?;
@@ -283,6 +359,7 @@ pub async fn me(db: &Db, viewer: &Viewer) -> Res<Me> {
         show_online: viewer.show_online,
         show_following: viewer.show_following,
         picture: viewer.picture,
+        rename_to: viewer.rename_to.clone(),
     })
 }
 
@@ -307,6 +384,7 @@ pub async fn edit(db: &Db, me: &Viewer, edit: EditProfile) -> Res<Me> {
         show_online: me.show_online,
         show_following: me.show_following,
         picture: me.picture,
+        rename_to: me.rename_to.clone(),
     })
 }
 
@@ -328,6 +406,8 @@ struct ProfileRow {
     show_following: i64,
     picture: Option<i64>,
     banner: Option<String>,
+    like_count: i64,
+    rename_to: Option<String>,
 }
 
 /// A profile and its internal id. Anyone can still see that a blocked account
@@ -337,7 +417,7 @@ pub async fn profile(db: &Db, me: &Viewer, handle: &str) -> Res<(i64, Profile)> 
     let row: ProfileRow = db
         .first(
             "SELECT u.id, u.handle, u.display_name, u.bio, u.status, u.created_at, u.follower_count, \
-               u.following_count, u.post_count, u.show_following, u.picture, u.banner, \
+               u.following_count, u.post_count, u.show_following, u.picture, u.banner, u.like_count, u.rename_to, \
                EXISTS (SELECT 1 FROM follows WHERE follower_id = ?1 AND followee_id = u.id) AS viewer_follows, \
                EXISTS (SELECT 1 FROM follows WHERE follower_id = u.id AND followee_id = ?1) AS follows_viewer, \
                EXISTS (SELECT 1 FROM blocks WHERE blocker_id = ?1 AND blocked_id = u.id) AS viewer_blocks, \
@@ -369,6 +449,8 @@ pub async fn profile(db: &Db, me: &Viewer, handle: &str) -> Res<(i64, Profile)> 
             following_hidden: row.show_following == 0 && row.id != me.id,
             picture: row.picture.filter(|_| show),
             banner: row.banner.filter(|_| show).and_then(|b| shown_banner(&me.storage, &b)),
+            likes: row.like_count,
+            rename_to: row.rename_to.filter(|_| me.is_admin),
         },
     ))
 }
@@ -550,9 +632,10 @@ pub async fn delete(env: &Env, db: &Db, me: &Viewer, confirm: DeleteAccount) -> 
             )?,
             db.stmt(
                 "UPDATE users SET status = 2, is_admin = 0, handle = '~' || id, display_name = 'Deleted account', \
-                 bio = '', picture = NULL, banner = NULL, public_key = 'deleted:' || id, password_check = NULL, vault = NULL WHERE id = ?1",
+                 bio = '', picture = NULL, banner = NULL, rename_to = NULL, public_key = 'deleted:' || id, password_check = NULL, vault = NULL WHERE id = ?1",
                 &id(),
             )?,
+            db.stmt("UPDATE retired_handles SET user_id = NULL WHERE user_id = ?1", &id())?,
             db.stmt("DELETE FROM nonces WHERE user_id = ?1", &id())?,
         ],
     )

@@ -1,12 +1,13 @@
 // Mirrors crates/types/src/api.rs.
 export interface User { handle: string; display_name: string; /** The id of their profile picture. */ picture?: number | null }
-export interface Me extends User { bio: string; is_admin: boolean; suspended: boolean; has_password?: boolean; show_online?: boolean; show_following?: boolean }
+export interface Me extends User { bio: string; is_admin: boolean; suspended: boolean; has_password?: boolean; show_online?: boolean; show_following?: boolean; /** A username a moderator suggests. */ rename_to?: string | null }
 export interface Profile extends User {
   bio: string; created_at: number; followers: number; following: number; posts: number; is_me: boolean;
   viewer_follows: boolean; follows_viewer: boolean; viewer_blocks: boolean; blocks_viewer: boolean; suspended: boolean;
   /** They don't let you see whom they follow. */ following_hidden?: boolean; banner?: Banner | null;
+  /** All likes on their posts. Missing in saved copies from older versions. */ likes?: number; /** Only for moderators. */ rename_to?: string | null;
 }
-export interface Media { url: string; poster: string | null; credit: string | null }
+export interface Media { url: string; poster: string | null; credit: string | null; /** False when it is only in feeds. */ in_clips?: boolean }
 export interface Photo { url: string; width: number; height: number }
 /** A picture, or the number of one of our own designs. */
 export type Banner = { url: string } | { look: number };
@@ -32,7 +33,7 @@ export interface Chat { user: User; can_chat: boolean; unread: number; last: Cha
 export interface Conversation { user: User; can_chat: boolean; items: ChatMessage[]; next: number | null; /** The newest message that reached them, and the newest they read. */ delivered?: number; read?: number }
 export type LiveEvent =
   | { type: "hello"; online: string[] }
-  | { type: "offline" }
+  | { type: "offline" | "account" | "renamed" }
   | { type: "presence"; handle: string; online: boolean }
   | { type: "typing" | "read"; handle: string }
   | { type: "message"; user: User; message: ChatMessage; streak?: Streak }
@@ -55,7 +56,7 @@ export type Read =
   | ({ kind: "search_posts"; q: string } & Cursor)
   | { kind: "search_users"; q: string };
 export interface NewPost {
-  body: string; reply_to?: number; quote_of?: number; media_url?: string; poster_url?: string; credit?: string;
+  body: string; reply_to?: number; quote_of?: number; media_url?: string; poster_url?: string; credit?: string; /** Keeps a video out of Clips. */ feed_only?: boolean;
 }
 export type Write =
   | { kind: "post"; post: NewPost }
@@ -66,8 +67,9 @@ export type Write =
   | { kind: "seen_chat"; handle: string; last: number }
   | { kind: "unsend"; id: number }
   | { kind: "show_online" | "show_following"; on: boolean }
-  | { kind: "remove_picture" | "remove_banner" }
+  | { kind: "remove_picture" | "remove_banner" | "decline_username" }
+  | { kind: "suggest_username"; handle: string; username: string }
   | { kind: "banner_look"; look: number }
-  | { kind: "remove_picture_of" | "remove_banner_of"; handle: string }
+  | { kind: "remove_picture_of" | "remove_banner_of" | "withdraw_username"; handle: string }
   | { kind: "report"; report: { post_id?: number; handle?: string; reason: string; detail: string } }
   | { kind: "resolve_report"; id: number; action: "dismiss" | "remove_post" | "suspend_user" };

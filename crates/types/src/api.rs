@@ -31,6 +31,9 @@ pub struct Me {
     pub show_following: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<i64>,
+    /// A username a moderator suggests. See [`NewUsername`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rename_to: Option<String>,
 }
 
 fn yes() -> bool {
@@ -201,6 +204,12 @@ pub struct Profile {
     pub picture: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub banner: Option<Banner>,
+    /// All likes on their posts together.
+    #[serde(default)]
+    pub likes: i64,
+    /// A suggested username they haven't answered yet. Only moderators see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rename_to: Option<String>,
 }
 
 /// What's on top of a profile. Without one, the app picks colours by username.
@@ -281,6 +290,9 @@ pub struct Media {
     pub url: String,
     pub poster: Option<String>,
     pub credit: Option<String>,
+    /// False when the video is only in feeds, and not in Clips.
+    #[serde(default = "yes")]
+    pub in_clips: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -288,7 +300,7 @@ pub struct Post {
     pub id: i64,
     pub author: UserSummary,
     pub body: String,
-    /// Present on clips, absent on text posts.
+    /// Present on videos.
     pub media: Option<Media>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub photos: Vec<Photo>,
@@ -369,6 +381,23 @@ impl PasswordLock {
     pub const VAULT_BYTES: usize = 24 + 32 + 16;
 }
 
+/// A username a moderator suggests for someone.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuggestUsername {
+    pub username: String,
+}
+
+/// The owner agrees to the suggested username. The password lock depends on
+/// the username, so accounts with a password send a new one.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewUsername {
+    pub username: String,
+    #[serde(default)]
+    pub password: Option<PasswordLock>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PasswordLogin {
@@ -427,6 +456,9 @@ pub struct NewPost {
     pub photos: Vec<NewPhoto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<NewVideo>,
+    /// Keeps a video out of Clips.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub feed_only: bool,
 }
 
 /// The state after a like, repost, follow or block.

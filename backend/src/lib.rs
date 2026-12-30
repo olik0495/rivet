@@ -178,6 +178,8 @@ async fn signed_in(incoming: &Incoming, method: &str, path: &[&str], env: &Env, 
         ("PUT", ["v1", "me"]) => json(users::edit(db, me, incoming.json()?).await?),
         ("DELETE", ["v1", "me"]) => done(users::delete(env, db, me, incoming.json()?).await?),
         ("PUT", ["v1", "me", "password"]) => done(users::set_password(env, db, me, incoming.json()?).await?),
+        ("PUT", ["v1", "me", "username"]) => json(users::accept_username(env, db, me, incoming.json()?).await?),
+        ("DELETE", ["v1", "me", "username"]) => done(users::decline_username(db, me).await?),
         ("PUT", ["v1", "me", "online"]) => {
             let Switch { on } = incoming.json()?;
             done(users::set_show_online(env, db, me, on).await?)
@@ -249,6 +251,10 @@ async fn signed_in(incoming: &Incoming, method: &str, path: &[&str], env: &Env, 
         ("DELETE", ["v1", "admin", "posts", post]) => done(safety::remove_post(db, me, id(post)?).await?),
         ("PUT" | "DELETE", ["v1", "admin", "users", handle, "suspended"]) => {
             done(safety::set_suspended(db, me, handle, on).await?)
+        }
+        ("PUT" | "DELETE", ["v1", "admin", "users", handle, "username"]) => {
+            let new = if on { Some(incoming.json()?) } else { None };
+            done(safety::suggest_username(env, db, me, handle, new).await?)
         }
         ("DELETE", ["v1", "admin", "users", handle, "picture"]) => done(safety::remove_picture(db, me, handle).await?),
         ("DELETE", ["v1", "admin", "users", handle, "banner"]) => done(safety::remove_banner(db, me, handle).await?),

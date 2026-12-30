@@ -84,7 +84,7 @@ pub async fn create(db: &Db, me: &Viewer, new: NewPost) -> Res<FeedItem> {
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) RETURNING id",
         &[
             V::I(me.id),
-            V::I(clip.is_some().into()),
+            V::I((clip.is_some() && !new.feed_only).into()),
             V::S(&body),
             V::O(clip.as_ref().map(|c| c.0.as_str())),
             V::O(clip.as_ref().and_then(|c| c.1.as_deref())),

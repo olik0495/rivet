@@ -63,6 +63,8 @@ export function clips(start?: number): View {
         const one = await read<{ items: FeedItem[] }>({ kind: "thread", id: start });
         const item = one.data.items.at(-1);
         if (item?.post?.media) add(item); else foot.replaceChildren(unavailable());
+        // A video that isn't in Clips is shown by itself.
+        if (item?.post?.media?.in_clips === false) { more = false; foot.replaceChildren(); return activate(0); }
       }
       const loaded = await read<Page<FeedItem>>({ kind: "clips", cursor });
       loaded.data.items.forEach(add);
@@ -100,7 +102,7 @@ export function clips(start?: number): View {
     else return;
     e.preventDefault();
   }
-  const added = (e: Event) => { if ((e as CustomEvent<FeedItem>).detail.post?.media) go("/clips"); };
+  const added = (e: Event) => { if ((e as CustomEvent<FeedItem>).detail.post?.media?.in_clips) go("/clips"); };
   const hidden = () => { onScreen = !document.hidden; arrange(); };
   const enter = () => {
     onScreen = true;

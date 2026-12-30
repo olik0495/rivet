@@ -119,6 +119,10 @@ try {
   await b.click(".act-like");
   await b.until("document.querySelector('.act-like[aria-pressed=true] span')?.textContent === '1'", "a like");
   await shot(b, "06-home");
+  await b.go(`/u/${uma}`);
+  await b.until("document.querySelector('.counts > :last-child')?.innerText.replace(/\\s+/g, '') === '1like'", "the like on the profile");
+  await b.go("/home");
+  await b.until("document.querySelector('.act-like')", "the feed");
   step("home feed and likes");
 
   await a.go(`/search?q=${theo.slice(0, 7)}`);
@@ -452,6 +456,7 @@ try {
     await a.until("document.querySelector('.added.film video, .film video')", "the video's preview", 40000);
     await a.fill("dialog textarea", `${name} ${suffix}`);
     if (!mp4) await shot(a, "38-add-video");
+    else await a.eval("document.querySelector('.places input[value=feed]').click()");
     await a.click("dialog button[type=submit]", "Post");
     await a.until("!document.querySelector('dialog[open]')", "the video to be posted", 40000);
   }
@@ -466,7 +471,13 @@ try {
   await a.click("dialog [aria-label=Close]");
   await b.calm(false);
   await b.go("/clips");
-  await b.until(`document.querySelector('.clip')?.innerText.includes('Straight from a phone') && document.querySelector('.clip video').currentTime > 0`, "the uploaded video to play", 20000);
+  await b.until(`document.querySelector('.clip')?.innerText.includes('Converted') && document.querySelector('.clip video').currentTime > 0`, "the uploaded video to play", 20000);
+  check(await b.eval("return !document.querySelector('.clips').innerText.includes('Straight from a phone')"), "a video that's just a post stays out of Clips");
+  await b.go(`/u/${uma}`);
+  await b.until("[...document.querySelectorAll('.post')].some((p) => p.innerText.includes('Straight from a phone'))", "the post with the video");
+  await b.eval("[...document.querySelectorAll('.post')].find((p) => p.innerText.includes('Straight from a phone')).querySelector('.clip-card .open').click()");
+  await b.until("document.querySelector('.clip video')?.currentTime > 0.5", "the video by itself", 20000);
+  check(await b.eval("return document.querySelectorAll('.clip').length === 1 && document.querySelector('.clip').innerText.includes('Straight from a phone')"), "tapping it shows only that video");
   await shot(b, "39-uploaded-clip");
   await b.calm(true);
   step("an uploaded video plays in Clips");
@@ -744,6 +755,45 @@ try {
   await b.click(".report .button", "Remove post");
   await b.text("Post removed.");
   await b.text("All clear");
+  // A new username, which Uma has to agree to.
+  const renamed = `${uma}2`;
+  await b.go(`/u/${uma}`);
+  await b.click(".profile .round", "More");
+  await b.click(".menu button", "Change username");
+  await b.fill("dialog input", theo);
+  await b.click("dialog button[type=submit]", "Ask them");
+  await b.text("already taken");
+  await b.fill("dialog input", renamed);
+  await shot(b, "42-suggest-username");
+  await b.click("dialog button[type=submit]", "Ask them");
+  await b.text(`Asked to become @${renamed}`);
+  await a.until("document.querySelector('dialog.rename')", "the question about the username");
+  await a.fill("dialog.rename input", "wrong horse");
+  await a.click("dialog.rename button[type=submit]", "Change to");
+  await a.text("That isn't your password");
+  await shot(a, "43-new-username");
+  await a.click("dialog.rename .button", "Keep @");
+  await a.text("Your username stays the same.");
+  await b.go("/home");
+  await b.go(`/u/${uma}`);
+  await b.until("document.querySelector('.profile') && !document.querySelector('.profile').innerText.includes('Asked')", "the declined question to go");
+  await b.click(".profile .round", "More");
+  await b.click(".menu button", "Change username");
+  await b.fill("dialog input", renamed);
+  await b.click("dialog button[type=submit]", "Ask them");
+  await a.until("document.querySelector('dialog.rename')", "the question again");
+  await a.fill("dialog.rename input", "battery staple");
+  await a.click("dialog.rename button[type=submit]", "Change to");
+  await a.text(`You're @${renamed} now`, 20000);
+  await a.go(`/u/${renamed}`);
+  await a.text("Edit profile");
+  await logOut(a, "and your password to log in again");
+  await logIn(a, renamed, "battery staple");
+  await a.until(`document.querySelector('.account')?.innerText.includes('@${renamed}')`, "the new username");
+  await b.go(`/u/${uma}`);
+  await b.until("!document.querySelector('.profile') && document.querySelector('.state')", "nobody under the old username");
+  step("a username changes only when its owner agrees, and the same password goes with it");
+
   await b.go(`/u/${theo}`);
   await b.click(".profile .round", "More");
   await b.click(".menu button", "Suspend account");

@@ -6,6 +6,7 @@ export const resume = () => invoke<Loaded<Me> | null>("resume");
 export const signup = (username: string, password: string) => invoke<Loaded<Me>>("signup", { username, password });
 export const login = (username: string, password: string) => invoke<Loaded<Me>>("login", { username, password });
 export const setPassword = (password: string) => invoke<Loaded<Me>>("set_password", { password });
+export const acceptUsername = (username: string, password: string) => invoke<Loaded<Me>>("accept_username", { username, password });
 export const importKey = (backup: string, passphrase: string) => invoke<Loaded<Me>>("import_key", { backup, passphrase });
 export const pickBackup = () => invoke<string | null>("pick_backup");
 export const exportKey = (handle: string, passphrase: string) => invoke<boolean>("export_key", { handle, passphrase });

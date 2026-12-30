@@ -1,7 +1,7 @@
 import "@fontsource-variable/onest";
 import "./styles.css";
 import { asError, checkUpdate, info, resume } from "./api";
-import { closeTop, compose } from "./dialogs";
+import { askRename, closeTop, compose, restartAs } from "./dialogs";
 import { h, icon, logo, toast, wordmark, type Icon } from "./dom";
 import { avatar } from "./format";
 import { startNotifications } from "./notifications";
@@ -94,7 +94,18 @@ function enter(me: Me): void {
   goLive();
   offerUpdate();
   startNotifications();
+  const notice = sessionStorage.getItem("notice");
+  if (notice) { sessionStorage.removeItem("notice"); toast(notice); }
+  askRename();
 }
+
+// A moderator suggested a username, or it changed on another device.
+document.addEventListener("rivet:account", () => void resume().then((now) => {
+  if (!now || now.stale || !state.me) return;
+  if (now.data.handle !== state.me.handle) return restartAs(now.data.handle);
+  updateMe({ rename_to: null, ...now.data });
+  askRename();
+}, () => {}));
 
 let count = () => {};
 document.addEventListener("rivet:inbox", () => count());

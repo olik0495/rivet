@@ -47,7 +47,11 @@ pub async fn check(app: &tauri::AppHandle, _force: bool) -> Result<Option<Update
         eprintln!("update check: {e}");
         ClientError::new("update", "Rivet couldn't check for updates right now.")
     };
-    let found = app.updater().map_err(failed)?.check().await.map_err(failed)?;
+    let found = match app.updater().map_err(failed)?.check().await {
+        // The newest version isn't out for this kind of computer yet.
+        Err(tauri_plugin_updater::Error::TargetNotFound(_) | tauri_plugin_updater::Error::TargetsNotFound(_)) => None,
+        found => found.map_err(failed)?,
+    };
     Ok(found.map(|u| Update { version: u.version, notes: u.body.unwrap_or_default(), url: None }))
 }
 

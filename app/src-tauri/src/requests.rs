@@ -1,6 +1,8 @@
 //! Everything the interface may ask the server for. The web side names an
 //! operation; only this file decides which address that becomes.
-use rivet_types::api::{AdminAction, EditProfile, NewBanner, NewPost, NewReport, ResolveReport, Seen, Switch};
+use rivet_types::api::{
+    AdminAction, EditProfile, NewBanner, NewPost, NewReport, ResolveReport, Seen, SuggestUsername, Switch,
+};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -102,6 +104,15 @@ pub enum Write {
     RemoveBannerOf {
         handle: String,
     },
+    SuggestUsername {
+        handle: String,
+        username: String,
+    },
+    WithdrawUsername {
+        handle: String,
+    },
+    /// Keeps the current username.
+    DeclineUsername,
 }
 
 fn encode(text: &str) -> String {
@@ -192,6 +203,13 @@ impl Write {
             Write::RemoveBanner => ("DELETE", "/v1/me/banner".into(), None),
             Write::RemoveBannerOf { handle } => ("DELETE", format!("/v1/admin/users/{}/banner", seg(handle)), None),
             Write::RemovePictureOf { handle } => ("DELETE", format!("/v1/admin/users/{}/picture", seg(handle)), None),
+            Write::SuggestUsername { handle, username } => (
+                "PUT",
+                format!("/v1/admin/users/{}/username", seg(handle)),
+                Some(serde_json::to_value(SuggestUsername { username: username.clone() })?),
+            ),
+            Write::WithdrawUsername { handle } => ("DELETE", format!("/v1/admin/users/{}/username", seg(handle)), None),
+            Write::DeclineUsername => ("DELETE", "/v1/me/username".into(), None),
             Write::Suspend { handle, on } => (toggle(*on), format!("/v1/admin/users/{}/suspended", seg(handle)), None),
         })
     }

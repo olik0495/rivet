@@ -113,7 +113,7 @@ To sign on your own computer, create `app/src-tauri/gen/android/keystore.propert
 2. Wait for CI to pass on `main`. If you merge on GitHub, turn on **Keep my email addresses private** in your GitHub email settings first, or the merge publishes your address.
 3. `git tag v0.2.0 && git push origin v0.2.0`
 
-The workflow makes a draft, builds and signs everything, and publishes only when every file and a valid `latest.json` are attached. The website picks up the new files by itself. For the website, set **Settings → Pages → Source** to **GitHub Actions** once.
+The workflow makes a draft, builds and signs everything, and publishes only when every file and a valid `latest.json` are attached. The website picks up the new files by itself. To bring one version out without Linux, put its tag in `without_linux` in `rivet.config.json`: Linux keeps the version before, and gets the next one. For the website, set **Settings → Pages → Source** to **GitHub Actions** once.
 
 ## Linux video
 

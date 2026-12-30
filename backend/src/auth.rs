@@ -177,6 +177,7 @@ struct UserRow {
     show_online: i64,
     show_following: i64,
     picture: Option<i64>,
+    rename_to: Option<String>,
 }
 
 /// The logged-in user. Every change they make goes through [`Viewer::commit`].
@@ -189,6 +190,7 @@ pub struct Viewer {
     pub show_online: bool,
     pub show_following: bool,
     pub picture: Option<i64>,
+    pub rename_to: Option<String>,
     pub storage: Storage,
     code: RefCell<Option<(i64, String)>>,
 }
@@ -198,7 +200,7 @@ impl Viewer {
         let row: Option<UserRow> = db
             .first(
                 "SELECT id, handle, is_admin, status, vault IS NOT NULL AS has_password, show_online, \
-                 show_following, picture \
+                 show_following, picture, rename_to \
                  FROM users WHERE public_key = ?1",
                 &[V::S(public_key)],
             )
@@ -213,6 +215,7 @@ impl Viewer {
             show_online: row.show_online == 1,
             show_following: row.show_following == 1,
             picture: row.picture,
+            rename_to: row.rename_to,
             storage: Storage::new(env),
             code: RefCell::new(None),
         })
