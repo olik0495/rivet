@@ -598,7 +598,7 @@ try {
   await a.until("document.querySelector('.story-views')?.innerText.includes('Seen by 1')", "how many saw it");
   await a.key("Escape", "Escape", 27);
   await a.until("!document.querySelector('dialog')", "the story to close");
-  d1(state, ["execute", "rivet", "--command", "UPDATE stories SET views = views + 1"]); // while the row of faces is already there
+  d1(state, ["execute", "rivet", "--command", "UPDATE stories SET view_count = view_count + 1"]); // while the row of faces is already there
   await a.click(".you button", "Your story");
   await a.click(".story-views", "Seen by 2");
   await a.until(`[...document.querySelectorAll('dialog')].at(-1).innerText.includes('@${theo}')`, "who saw it");
