@@ -17,6 +17,7 @@ let people: Stories[] = [];
 const alive = (all: Stories[]) => all.map((p) => ({ ...p, items: p.items.filter((s) => s.created_at > Date.now() / 1000 - DAY) })).filter((p) => p.items.length);
 const fresh = (p: Stories) => p.items.some((s) => !s.seen);
 const isMe = (user: User) => user.handle === state.me?.handle;
+const seenBy = (story: Story) => story.views ? `Seen by ${number(story.views)}` : "Nobody has seen it yet";
 const tell = () => document.dispatchEvent(new CustomEvent("rivet:stories"));
 
 export async function refreshStories(): Promise<void> {
@@ -75,7 +76,7 @@ export function openStories(list: Stories[], at: number, from?: HTMLElement): vo
     // Fingers and mice are followed below. These are for screen readers.
     ...([[-1, "Previous"], [1, "Next"]] as const).map(([by, label]) => h("button", { class: "sr", "aria-label": label, tabindex: -1, onclick: () => step(by) })),
     h("div", { class: "story-top" }, bars, who));
-  const el = dialog("Stories", h("div", { class: "story-frame" }, screen, foot), { kind: "story", onclose: () => { playing?.cancel(); video?.pause(); clearInterval(watcher); reportSeen(); } });
+  const el = dialog("Stories", h("div", { class: "story-frame" }, screen, foot), { kind: "story", onclose: () => { playing?.cancel(); video?.pause(); clearInterval(watcher); document.removeEventListener("rivet:stories", count); reportSeen(); } });
   if (from) {
     // It grows out of the face that was tapped.
     const a = from.getBoundingClientRect();
@@ -90,6 +91,15 @@ export function openStories(list: Stories[], at: number, from?: HTMLElement): vo
     for (const p of [...people, ...list]) for (const s of p.items) if (ids.includes(s.id)) s.seen = true;
     tell();
     write({ kind: "seen_stories", ids }).catch(() => {});
+  }
+
+  /** Someone may have looked at yours since the row of faces was loaded. */
+  function count(): void {
+    const known = new Map(people.flatMap((p) => p.items).map((s) => [s.id, s.views]));
+    for (const p of list) if (isMe(p.user)) for (const s of p.items) s.views = known.get(s.id) ?? s.views;
+    const now = list[person]?.items[n];
+    const views = foot.querySelector(".story-views span");
+    if (now && views) views.textContent = seenBy(now);
   }
 
   function step(by: number): void {
@@ -171,7 +181,7 @@ export function openStories(list: Stories[], at: number, from?: HTMLElement): vo
 
   function drawFoot(now: Story, user: User): void {
     if (isMe(user)) {
-      foot.replaceChildren(h("button", { class: "story-views", onclick: () => viewers(now) }, icon("eye"), now.views ? `Seen by ${number(now.views)}` : "Nobody has seen it yet"),
+      foot.replaceChildren(h("button", { class: "story-views", onclick: () => viewers(now) }, icon("eye"), h("span", null, seenBy(now))),
         h("button", { class: "button quiet", onclick: () => { el.close(); addStory(); } }, icon("compose"), "Add another"));
       return;
     }
@@ -247,6 +257,7 @@ export function openStories(list: Stories[], at: number, from?: HTMLElement): vo
     e.preventDefault();
   });
   show();
+  if (list.some((p) => isMe(p.user))) { document.addEventListener("rivet:stories", count); void refreshStories(); }
 }
 
 function viewers(story: Story): void {
