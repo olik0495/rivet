@@ -18,8 +18,8 @@ crons = ["17 0 * * *", "47 * * * *"]
 # "https://s3.eu-central-003.backblazeb2.com". Without it, people can only use
 # links. Its two keys, STORAGE_KEY_ID and STORAGE_KEY, are secrets: see README.md.
 [vars]
-STORAGE_ENDPOINT = ""
-STORAGE_BUCKET = ""
+STORAGE_ENDPOINT = "https://s3.eu-central-003.backblazeb2.com"
+STORAGE_BUCKET = "rivet-files-7k3m9q"
 
 # Keep error messages, but no log of who requested what.
 [observability]

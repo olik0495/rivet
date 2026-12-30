@@ -1117,7 +1117,7 @@ async fn photos_can_be_posted_and_go_with_the_post() {
     assert_eq!((status, data.len()), (200, 70_000));
     // The link opens this one file and nothing else.
     assert_eq!(fetch(&seen.photos[0].url.replace(&ids[0], &ids[1])).await.0, 403);
-    assert_eq!(fetch(seen.photos[0].url.split('?').next().unwrap()).await.0, 403);
+    assert!(matches!(fetch(seen.photos[0].url.split('?').next().unwrap()).await.0, 401 | 403));
 
     // Photos also go in replies, and inside quotes of the post.
     let id = ada.upload(&[sample(FileKind::Photo, 3, 900)]).await.remove(0);

@@ -79,7 +79,7 @@ npx wrangler secret put STORAGE_KEY
 npx wrangler deploy
 ```
 
-The first 10 GB are free. Rivet stops at 9 GB in total, 2 GB per account and 500 MB per account and day (table `limits`). Downloads are free up to three times what's stored on average over a month.
+The first 10 GB are free. Rivet stops at 9 GB in total, 2 GB per account and 500 MB per account and day (table `limits`). Downloads have a daily limit, see [Known limits](#known-limits).
 
 To make yourself a moderator, sign up in the app, then run:
 
@@ -131,7 +131,7 @@ Rivet also needs a system keyring, such as GNOME Keyring or KWallet. It won't st
 - Most requests take 1 to 7 ms of processing time. The first ones after a quiet period took 11 to 35 ms, above the 10 ms the free plan promises. Cloudflare allowed them when measured in December 2026.
 - **Photos** are saved as WebP (JPEG on Linux), at most 2048 pixels long. **Videos** can be 3 minutes and 60 MB; the app turns them into MP4 (H.264) at up to 720p and 30 frames a second first. A device that can't do that uploads MP4 and WebM files as they are.
 - Whoever has the address of a photo or video can open it for up to 7 days, also without an account. Backblaze sees viewers' IP addresses.
-- **Little is stored, so little can be downloaded for free:** with 1 GB of files, that's about 3 GB a month. What Backblaze does beyond that on an account without a card isn't documented; expect photos and videos to stop loading.
+- **Downloads are limited:** a new Backblaze account without a card allows 1 GB and 2,500 file requests a day (see **Caps & Alerts** there). After that, expect photos and videos to stop loading until the next day. Devices keep what they loaded, so looking at a photo twice counts once.
 - Clips can also be links to MP4 or WebM files on other sites. Those sites see viewers' IP addresses, and a clip stops working if its file goes away.
 - **Overload:** there are limits per address and per account, but someone who sets out to can still use up, even with a few accounts, the day's free quota. Nothing leaks then; the app is just read-only until midnight UTC. A modified app can also send the same file many times and fill the bucket for about a day, until Backblaze removes the old copies.
 - Signed reads expire after about a minute, but only logins and changes use a stored single-use code. Storing one for every read would use up the daily write limit.
